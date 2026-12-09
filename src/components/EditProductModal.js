@@ -98,7 +98,15 @@ export default function EditProductModal({ product, onClose, onDelete, deletingI
         cost_price_per_kg: costPrice,
         price_effective_date: form.priceEffectiveDate || null,
       };
-      if (form.stockMode === "add") {
+      // Price Setup opens in "Set to" mode with the stock pre-filled, so
+      // most saves are price edits with the stock untouched. Those must
+      // not write stock at all - writing back the pre-filled number would
+      // undo any sale made while the modal was open (and book it as a
+      // stock adjustment).
+      const stockEdited = form.stockMode === "add" || roundKg(stockValueNum) !== roundKg(currentStock);
+      if (!stockEdited) {
+        await updateDoc(doc(db, "products", product.id), { ...fields, last_updated: serverTimestamp() });
+      } else if (form.stockMode === "add") {
         // "Add" uses Firestore's atomic increment (safe without a read -
         // no transaction needed for a single-document update) rather than
         // computing currentStock + stockValueNum client-side, so two
@@ -117,6 +125,7 @@ export default function EditProductModal({ product, onClose, onDelete, deletingI
         await setProductStockWithVoucher({
           productId: product.id,
           newStockKg: stockValueNum,
+          expectedStockKg: currentStock,
           fields,
           createdBy: { uid: user?.uid || null, email: user?.email || null },
         });

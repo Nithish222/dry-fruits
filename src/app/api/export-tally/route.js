@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { getApps, initializeApp, cert } from "firebase-admin/app";
 import { getFirestore, Timestamp } from "firebase-admin/firestore";
 import { getAuth } from "firebase-admin/auth";
-import { toShopDateString, shopDayStart } from "@/lib/format";
+import { toShopDateString, shopDayStart, normalizePhoneNumber } from "@/lib/format";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -47,8 +47,11 @@ const CASH_LEDGER = "Cash";
 const UPI_LEDGER = "UPI/GPay Clearing";
 const SALES_LEDGER = "Sales Account";
 
+// Normalized phone, so a customer saved before numbers were normalized
+// ("98765 43210") and their newer sales ("9876543210") land on one ledger.
 function customerLedgerName(customer) {
-  return `${customer?.name || "Unknown Customer"} (${customer?.phoneNumber || "no-phone"})`;
+  const phone = normalizePhoneNumber(customer?.phoneNumber);
+  return `${customer?.name || "Unknown Customer"} (${phone || "no-phone"})`;
 }
 
 // Splits one POS sale into its distinct debit "components" - a mixed

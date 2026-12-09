@@ -63,13 +63,19 @@ export default function CustomerLookupModal({ isOpen, onClose, onBillCustomer, i
         // customer.id (not phoneNumber) so a customer saved before phone
         // numbers were normalized still sees sales stored with the
         // normalized number.
-        const q = query(
-          collection(db, "transactions"),
-          where("customer.id", "==", selectedCustomer.id || selectedCustomer.phoneNumber)
-        );
-        const snapshot = await getDocs(q);
-        const list = snapshot.docs
-          .map((doc) => ({ id: doc.id, ...doc.data() }))
+        // Plus a phoneNumber query: the earliest sales (before checkout
+        // started writing customer.id) only carry the phone as typed.
+        const customerId = selectedCustomer.id || selectedCustomer.phoneNumber;
+        const queries = [query(collection(db, "transactions"), where("customer.id", "==", customerId))];
+        if (selectedCustomer.phoneNumber) {
+          queries.push(query(collection(db, "transactions"), where("customer.phoneNumber", "==", selectedCustomer.phoneNumber)));
+        }
+        const snapshots = await Promise.all(queries.map((q) => getDocs(q)));
+        const byId = new Map();
+        for (const snapshot of snapshots) {
+          for (const d of snapshot.docs) byId.set(d.id, { id: d.id, ...d.data() });
+        }
+        const list = [...byId.values()]
           .sort((a, b) => (b.createdAt?.seconds || 0) - (a.createdAt?.seconds || 0));
         setTransactions(list);
       } catch (error) {

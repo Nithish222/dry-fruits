@@ -258,6 +258,7 @@ export default function Home() {
   const [showCustomerSuggestions, setShowCustomerSuggestions] = useState(false);
   const [selectedCustomer, setSelectedCustomer] = useState(null); // To store the selected customer object
   const [allCustomers, setAllCustomers] = useState(null); // Lazily-loaded, filtered client-side (see fetchCustomerSuggestions below)
+  const customersLoadFailedRef = useRef(false); // allCustomers is a [] stand-in, not the real list
 
   // Real-time listener instead of a one-shot fetch: Firestore serves the
   // cached snapshot instantly on (re)subscribe, so switching tabs and back
@@ -389,6 +390,7 @@ export default function Home() {
         }
       } catch (error) {
         console.error("Error loading customers: ", error);
+        customersLoadFailedRef.current = true;
         if (!cancelled) setAllCustomers([]);
       }
     })();
@@ -685,12 +687,33 @@ export default function Home() {
   // existing customer whose stored number normalizes to the same digits
   // (covers customers saved before numbers were normalized, whose doc ID
   // may still contain spaces), else the normalized number itself.
-  const resolveCustomerId = () => {
+  const resolveCustomerId = (customers) => {
     if (selectedCustomer?.id) return selectedCustomer.id;
     const normalized = normalizePhoneNumber(customerPhoneNumber);
-    const existing = allCustomers?.find((c) => normalizePhoneNumber(c.phoneNumber || c.id) === normalized);
+    const existing = customers?.find((c) => normalizePhoneNumber(c.phoneNumber || c.id) === normalized);
     return existing?.id || normalized;
   };
+
+  // The suggestion list may not have loaded yet (or failed, e.g. offline)
+  // - resolving against it then would miss an older customer whose doc ID
+  // has spaces and split their balance across two records. Load it now if
+  // so (Firestore serves the cached copy when offline).
+  const loadCustomersForCheckout = async () => {
+    if (allCustomers !== null && !customersLoadFailedRef.current) return allCustomers;
+    try {
+      const snapshot = await getDocs(collection(db, "customers"));
+      const list = snapshot.docs.map((d) => ({ id: d.id, ...d.data() }));
+      customersLoadFailedRef.current = false;
+      setAllCustomers(list);
+      return list;
+    } catch (error) {
+      console.error("Could not load customers for checkout: ", error);
+      return allCustomers || [];
+    }
+  };
+
+  // Resolved once when the payment modal opens, then used by checkout.
+  const [checkoutCustomerId, setCheckoutCustomerId] = useState(null);
 
   // Read fresh from Firestore when the payment modal opens, not from the
   // suggestion list (loaded once per session, so it can miss a payment or
@@ -711,8 +734,10 @@ export default function Home() {
       alert("Please enter a valid 10-digit phone number.");
       return;
     }
-    const customerId = resolveCustomerId();
-    let balance = allCustomers?.find((c) => c.id === customerId)?.balance || 0;
+    const customers = await loadCustomersForCheckout();
+    const customerId = resolveCustomerId(customers);
+    setCheckoutCustomerId(customerId);
+    let balance = customers.find((c) => c.id === customerId)?.balance || 0;
     try {
       const snap = await getDoc(doc(db, "customers", customerId));
       balance = snap.exists() ? snap.data().balance || 0 : 0;
@@ -742,7 +767,7 @@ export default function Home() {
 
     const now = new Date();
     const customer = {
-      id: resolveCustomerId(),
+      id: checkoutCustomerId || resolveCustomerId(allCustomers),
       name: customerName.trim(),
       phoneNumber: normalizePhoneNumber(customerPhoneNumber),
     };
