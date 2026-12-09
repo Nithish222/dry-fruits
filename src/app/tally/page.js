@@ -1,10 +1,12 @@
 "use client";
 import { useEffect, useState } from "react";
-import { collection, onSnapshot } from "firebase/firestore";
+import { collection, onSnapshot, orderBy, query } from "firebase/firestore";
 import { db } from "@/lib/firebase";
 import { formatINR } from "@/lib/format";
 import CustomerLookupModal from "@/components/CustomerLookupModal";
 import SupplierLookupModal from "@/components/SupplierLookupModal";
+import StockEntryForm from "@/components/StockEntryForm";
+import StockEntriesList from "@/components/StockEntriesList";
 import PageHeader from "@/components/ui/PageHeader";
 import Card from "@/components/ui/Card";
 import Skeleton from "@/components/ui/Skeleton";
@@ -17,6 +19,7 @@ const TAB_OPTIONS = [
   { value: "unified", label: "Unified" },
   { value: "receivables", label: "Receivables" },
   { value: "payables", label: "Payables" },
+  { value: "entries", label: "Stock Entries" },
 ];
 
 // One cell of the divided-grid summary strip - same shape already used by
@@ -103,6 +106,9 @@ export default function TallyPage() {
   const [lookupSupplier, setLookupSupplier] = useState(null);
   const [showSupplierLookup, setShowSupplierLookup] = useState(false);
 
+  const [stockEntries, setStockEntries] = useState([]);
+  const [loadingStockEntries, setLoadingStockEntries] = useState(true);
+
   // Real-time listeners instead of one-shot fetches, matching every other
   // page - Firestore serves the cached snapshot instantly on (re)subscribe.
   useEffect(() => {
@@ -130,6 +136,21 @@ export default function TallyPage() {
       (error) => {
         console.error("Error fetching suppliers: ", error);
         setLoadingSuppliers(false);
+      }
+    );
+    return () => unsubscribe();
+  }, []);
+
+  useEffect(() => {
+    const unsubscribe = onSnapshot(
+      query(collection(db, "stockEntries"), orderBy("createdAt", "desc")),
+      (snapshot) => {
+        setStockEntries(snapshot.docs.map((doc) => ({ id: doc.id, ...doc.data() })));
+        setLoadingStockEntries(false);
+      },
+      (error) => {
+        console.error("Error fetching stock entries: ", error);
+        setLoadingStockEntries(false);
       }
     );
     return () => unsubscribe();
@@ -172,12 +193,15 @@ export default function TallyPage() {
   const isUnified = activeTab === "unified";
   const isReceivables = activeTab === "receivables";
   const isPayables = activeTab === "payables";
+  const isEntries = activeTab === "entries";
   const loading = isUnified ? loadingCustomers || loadingSuppliers : isReceivables ? loadingCustomers : loadingSuppliers;
 
   const subtitle = isUnified
     ? "Net position across customers and suppliers"
     : isReceivables
     ? "Customers who owe the shop"
+    : isEntries
+    ? "Log a payable/receivable, with stock status that's pending until you mark it"
     : "Suppliers the shop owes";
 
   return (
@@ -235,6 +259,13 @@ export default function TallyPage() {
             />
           </div>
         </>
+      ) : isEntries ? (
+        <div className="space-y-6">
+          <Card padding="p-6">
+            <StockEntryForm customers={customers} suppliers={suppliers} />
+          </Card>
+          <StockEntriesList entries={stockEntries} loading={loadingStockEntries} />
+        </div>
       ) : (
         <>
           <div className="mb-6 flex-shrink-0 grid grid-cols-2 gap-px rounded-xl bg-warmgray-200 dark:bg-warmgray-700 overflow-hidden max-w-md">

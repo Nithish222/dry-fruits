@@ -70,6 +70,15 @@ service cloud.firestore {
       allow read, write: if request.auth != null;
     }
 
+    // Payables/Receivables "Stock Entry" (Tally page's Stock Entries tab) -
+    // a payment/stock status pair that can each flip from pending to done
+    // after creation, see src/lib/stockEntries.js. Same access model as
+    // purchases/purchaseReturns - no role infra exists to tighten this
+    // further yet.
+    match /stockEntries/{entryId} {
+      allow read, write: if request.auth != null;
+    }
+
     // Chart of Accounts (Tally Phase 4 - double-entry engine, additive to
     // the Khata system above, see src/lib/accounting.js). Groups and
     // Ledgers share one flat collection. Structural fields become
