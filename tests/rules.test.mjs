@@ -6,7 +6,9 @@
 // (src/app/page.js checkout, transactions/page.js returns,
 // lib/stockEntries.js, EditProductModal/stockAdjustments, accounting.js
 // cancelVoucher) under three identities: staff (has users/{uid}), a
-// signed-in stranger (no users doc), and a deactivated user.
+// signed-in stranger (no users doc), and a deactivated user - plus the
+// role split (RBAC-Plan.md): owner can do everything, a cashier only the
+// checkout path.
 import { readFileSync } from "node:fs";
 import { after, before, beforeEach, describe, test } from "node:test";
 import { assertFails, assertSucceeds, initializeTestEnvironment } from "@firebase/rules-unit-testing";
@@ -17,9 +19,12 @@ import {
 const PROJECT_ID = "demo-dryfruits";
 let env;
 
-const STAFF = "staff-uid";
+const STAFF = "owner-uid"; // the owner runs every flow
+const OWNER = STAFF;
+const CASHIER = "cashier-uid";
 const STRANGER = "stranger-uid";
 const INACTIVE = "inactive-uid";
+const NO_ROLE = "norole-uid";
 
 const ACCOUNTS = {
   cash: { name: "Cash", category: "asset", normalBalance: "dr" },
@@ -68,8 +73,10 @@ beforeEach(async () => {
   await env.clearFirestore();
   await env.withSecurityRulesDisabled(async (ctx) => {
     const db = ctx.firestore();
-    await setDoc(doc(db, "users", STAFF), { name: "Staff", active: true });
-    await setDoc(doc(db, "users", INACTIVE), { name: "Gone", active: false });
+    await setDoc(doc(db, "users", OWNER), { name: "Owner", role: "owner", active: true });
+    await setDoc(doc(db, "users", CASHIER), { name: "Cashier", role: "cashier", active: true });
+    await setDoc(doc(db, "users", INACTIVE), { name: "Gone", role: "cashier", active: false });
+    await setDoc(doc(db, "users", NO_ROLE), { name: "Pre-RBAC", active: true });
     await setDoc(doc(db, "products", "cashew"), {
       name: "Cashew", category: "Nuts", stock_kg: 50, salesCount: 3,
       cost_price_per_kg: 700, retail_price_per_kg: 900, wholesale_price_per_kg: 820,
@@ -98,7 +105,7 @@ beforeEach(async () => {
 const dbAs = (uid) => (uid ? env.authenticatedContext(uid) : env.unauthenticatedContext()).firestore();
 
 // The full credit-sale transaction commitTransactionToFirestore runs.
-async function creditSale(db, saleId = "sale-new") {
+async function creditSale(db, saleId = "sale-new", uid = STAFF) {
   return runTransaction(db, async (tx) => {
     const saleRef = doc(db, "transactions", saleId);
     if ((await tx.get(saleRef)).exists()) return "skipped";
@@ -130,6 +137,7 @@ async function creditSale(db, saleId = "sale-new") {
       });
     });
     tx.set(doc(collection(db, "vouchers")), voucherDoc({
+      createdBy: { uid, email: null },
       lines: [
         { accountId: "debtors", type: "dr", amount: 900, category: "asset" },
         { accountId: "sales", type: "cr", amount: 900, category: "income" },
@@ -160,7 +168,11 @@ describe("access allowlist", () => {
     await assertFails(getDoc(doc(dbAs(null), "products", "cashew")));
   });
 
-  for (const [label, uid] of [["a signed-in user with no users doc", STRANGER], ["a deactivated user", INACTIVE]]) {
+  for (const [label, uid] of [
+    ["a signed-in user with no users doc", STRANGER],
+    ["a deactivated user", INACTIVE],
+    ["a user whose users doc has no role", NO_ROLE],
+  ]) {
     test(`${label} is denied reads and writes`, async () => {
       const db = dbAs(uid);
       await assertFails(getDoc(doc(db, "products", "cashew")));
@@ -174,8 +186,13 @@ describe("access allowlist", () => {
   test("users docs: own doc readable, nothing else, never writable", async () => {
     const db = dbAs(STAFF);
     await assertSucceeds(getDoc(doc(db, "users", STAFF)));
-    await assertFails(getDoc(doc(db, "users", INACTIVE)));
-    await assertFails(getDocs(collection(db, "users")));
+    // Owners can read and list everyone (Staff page); cashiers only themselves.
+    await assertSucceeds(getDoc(doc(db, "users", INACTIVE)));
+    await assertSucceeds(getDocs(collection(db, "users")));
+    await assertSucceeds(getDoc(doc(dbAs(CASHIER), "users", CASHIER)));
+    await assertFails(getDoc(doc(dbAs(CASHIER), "users", OWNER)));
+    await assertFails(getDocs(collection(dbAs(CASHIER), "users")));
+    await assertFails(setDoc(doc(dbAs(CASHIER), "users", CASHIER), { role: "owner", active: true }));
     await assertFails(setDoc(doc(db, "users", STAFF), { name: "Staff", active: true, role: "owner" }));
     // A stranger can't grant themselves access.
     await assertFails(setDoc(doc(dbAs(STRANGER), "users", STRANGER), { active: true }));
@@ -184,7 +201,7 @@ describe("access allowlist", () => {
   });
 });
 
-describe("staff flows", () => {
+describe("owner flows", () => {
   test("full credit-sale checkout transaction", async () => {
     await assertSucceeds(creditSale(dbAs(STAFF)));
   });
@@ -267,5 +284,84 @@ describe("existing invariants still hold", () => {
     const db = dbAs(STAFF);
     await assertFails(setDoc(doc(db, "monthly_ledger_balances", "x"), { amount: 1 }));
     await assertFails(setDoc(doc(db, "audit_logs", "x"), { a: 1 }));
+  });
+});
+
+describe("cashier", () => {
+  test("can ring up a full credit sale in their own name", async () => {
+    await assertSucceeds(creditSale(dbAs(CASHIER), "sale-cashier", CASHIER));
+  });
+
+  test("can read what the Register and Sales History need", async () => {
+    const db = dbAs(CASHIER);
+    await assertSucceeds(getDoc(doc(db, "products", "cashew")));
+    await assertSucceeds(getDocs(collection(db, "customers")));
+    await assertSucceeds(getDocs(collection(db, "transactions")));
+    await assertSucceeds(getDocs(collection(db, "returns")));
+    await assertSucceeds(getDocs(collection(db, "accounts")));
+  });
+
+  test("can't post a sales voucher in someone else's name", async () => {
+    await assertFails(creditSale(dbAs(CASHIER), "sale-spoof", OWNER));
+  });
+
+  test("can't change prices or cost, add stock, or reset salesCount", async () => {
+    const db = dbAs(CASHIER);
+    const ref = doc(db, "products", "cashew");
+    await assertFails(updateDoc(ref, { retail_price_per_kg: 1 }));
+    await assertFails(updateDoc(ref, { cost_price_per_kg: 1 }));
+    await assertFails(updateDoc(ref, { stock_kg: 60, salesCount: 4 }));
+    await assertFails(updateDoc(ref, { stock_kg: 49, salesCount: 100 }));
+    await assertFails(updateDoc(ref, { salesCount: 0 }));
+    await assertFails(setDoc(doc(collection(db, "products")), { name: "New", stock_kg: 0 }));
+    await assertFails(deleteDoc(ref));
+  });
+
+  test("can't process a return", async () => {
+    const db = dbAs(CASHIER);
+    await assertFails(setDoc(doc(collection(db, "returns")), { originalTransactionId: "sale-1", refundAmount: 900 }));
+    await assertFails(setDoc(doc(db, "returnSummaries", "sale-1"), { returnedByItem: { cashew: 1 } }));
+  });
+
+  test("can't record khata payments or lower a balance", async () => {
+    const db = dbAs(CASHIER);
+    await assertFails(updateDoc(doc(db, "customers", "9876543210"), { balance: 0 }));
+    await assertFails(updateDoc(doc(db, "customers", "9876543210"), { name: "Someone else" }));
+    await assertFails(setDoc(doc(collection(db, "customers", "9876543210", "entries")), { type: "credit", amount: 200 }));
+  });
+
+  test("can only post sales vouchers, and can't cancel any", async () => {
+    const db = dbAs(CASHIER);
+    for (const voucherType of ["receipt", "payment", "journal", "purchase"]) {
+      await assertFails(setDoc(doc(collection(db, "vouchers")), voucherDoc({ voucherType, createdBy: { uid: CASHIER } })));
+    }
+    await assertFails(setDoc(doc(collection(db, "vouchers")), voucherDoc({ source: "manual", createdBy: { uid: CASHIER } })));
+    await assertFails(cancel(db, "manual-v"));
+    await assertFails(setDoc(doc(db, "counters", "journal_2026-27"), { seq: 1 }));
+    await assertFails(setDoc(doc(collection(doc(db, "accounts", "cash"), "entries")), { voucherType: "journal", amount: 1 }));
+  });
+
+  test("can't touch suppliers, purchases, stock entries, or owner-only reports", async () => {
+    const db = dbAs(CASHIER);
+    await assertFails(setDoc(doc(collection(db, "suppliers")), { name: "X" }));
+    await assertFails(getDocs(collection(db, "suppliers")));
+    await assertFails(setDoc(doc(collection(db, "purchases")), { total: 1 }));
+    await assertFails(setDoc(doc(collection(db, "stockEntries")), { amount: 1 }));
+    await assertFails(getDocs(collection(db, "vouchers")));
+    await assertFails(getDocs(collection(db, "monthly_ledger_balances")));
+    await assertFails(getDocs(collection(db, "audit_logs")));
+  });
+
+  test("can't edit account structure or rename/deactivate accounts", async () => {
+    const db = dbAs(CASHIER);
+    await assertFails(updateDoc(doc(db, "accounts", "cash"), { name: "Petty cash" }));
+    await assertFails(updateDoc(doc(db, "accounts", "cash"), { isActive: false }));
+    await assertFails(setDoc(doc(collection(db, "accounts")), { name: "New", isGroup: false }));
+  });
+
+  test("can't alter or delete a past sale", async () => {
+    const db = dbAs(CASHIER);
+    await assertFails(updateDoc(doc(db, "transactions", "sale-1"), { grandTotal: 1 }));
+    await assertFails(deleteDoc(doc(db, "transactions", "sale-1")));
   });
 });
