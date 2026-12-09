@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { collection, getDocs, query, where } from "firebase/firestore";
 import { db } from "@/lib/firebase";
 import { useAuth } from "@/components/AuthProvider";
-import { formatINR, roundRs } from "@/lib/format";
+import { formatINR, roundRs, todayStr } from "@/lib/format";
 import { postVoucher, VOUCHER_TYPES } from "@/lib/accounting";
 import Select from "@/components/ui/Select";
 import Input from "@/components/ui/Input";
@@ -14,10 +14,6 @@ import Badge from "@/components/ui/Badge";
 import { Plus, Trash2 } from "@/components/ui/icons";
 
 const VOUCHER_TYPE_LABELS = { receipt: "Receipt", payment: "Payment", journal: "Journal", contra: "Contra", sales: "Sales", purchase: "Purchase" };
-
-function todayStr() {
-  return new Date().toISOString().slice(0, 10);
-}
 
 function emptyLine() {
   return { accountId: "", type: "dr", amount: "" };

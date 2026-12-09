@@ -142,6 +142,7 @@ export default function StockEntryForm({ customers, suppliers }) {
         wholesale_price_per_kg: sellPrice,
         cost_price_per_kg: costPrice,
         stock_kg: 0,
+        salesCount: 0,
         last_updated: serverTimestamp(),
       });
       // products is live via onSnapshot above, so no local append needed -
@@ -219,7 +220,7 @@ export default function StockEntryForm({ customers, suppliers }) {
       await createStockEntry({
         direction,
         partyName: trimmedName,
-        existingPartyId: isIn ? matchedParty?.id : matchedParty?.phoneNumber,
+        existingPartyId: matchedParty?.id,
         newCustomerPhone: !isIn ? form.phoneNumber.trim() : undefined,
         items: form.items.map((it) => ({
           productId: it.productId,

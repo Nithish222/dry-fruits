@@ -1,11 +1,11 @@
 "use client";
 import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
-import { collection, onSnapshot, query, orderBy } from "firebase/firestore";
+import { collection, onSnapshot, query, orderBy, where, Timestamp } from "firebase/firestore";
 import { db } from "@/lib/firebase";
 import { formatINR, roundKg, computeProfit, LOW_STOCK_THRESHOLD_KG } from "@/lib/format";
 import { getPendingTransactions } from "@/lib/offlineQueue";
-import { resolveRangeBounds, buildDateBuckets } from "@/lib/dateRanges";
+import { resolveRangeBounds, buildDateBuckets, getDayStart } from "@/lib/dateRanges";
 import { useTheme } from "@/components/ThemeProvider";
 import EditProductModal from "@/components/EditProductModal";
 import PageHeader from "@/components/ui/PageHeader";
@@ -435,8 +435,21 @@ export default function DashboardPage() {
   // Real-time listeners instead of one-shot fetches, matching Transactions/
   // Register - Firestore serves the cached snapshot instantly on
   // (re)subscribe, so opening this page doesn't cause a visible reload.
+  //
+  // Subscribed only from the earliest day any chart actually shows (the
+  // compact cards' TREND_DAYS, or an expanded chart's range if it reaches
+  // further back), not the whole transactions collection - that would grow
+  // reads and load time with every sale. Returns use the same window.
+  const windowStartMs = useMemo(() => {
+    const trend = resolveRangeBounds(expandedTrendRange.preset, expandedTrendRange.customStart, expandedTrendRange.customEnd);
+    const pie = resolveRangeBounds(expandedPieRange.preset, expandedPieRange.customStart, expandedPieRange.customEnd);
+    const starts = [getDayStart(TREND_DAYS - 1), trend.start, pie.start].map((d) => d.getTime()).filter(Number.isFinite);
+    return Math.min(...starts);
+  }, [expandedTrendRange, expandedPieRange]);
+
   useEffect(() => {
-    const q = query(collection(db, "transactions"), orderBy("createdAt", "desc"));
+    const since = Timestamp.fromMillis(windowStartMs);
+    const q = query(collection(db, "transactions"), where("createdAt", ">=", since), orderBy("createdAt", "desc"));
     const unsubscribe = onSnapshot(
       q,
       (snapshot) => {
@@ -449,16 +462,16 @@ export default function DashboardPage() {
       }
     );
     return () => unsubscribe();
-  }, []);
+  }, [windowStartMs]);
 
   useEffect(() => {
     const unsubscribe = onSnapshot(
-      collection(db, "returns"),
+      query(collection(db, "returns"), where("createdAt", ">=", Timestamp.fromMillis(windowStartMs))),
       (snapshot) => setReturns(snapshot.docs.map((doc) => ({ id: doc.id, ...doc.data() }))),
       (error) => console.error("Error fetching returns: ", error)
     );
     return () => unsubscribe();
-  }, []);
+  }, [windowStartMs]);
 
   useEffect(() => {
     const unsubscribe = onSnapshot(

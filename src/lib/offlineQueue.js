@@ -27,13 +27,19 @@ function savePendingTransactions(queue) {
   }
 }
 
-export function queueTransaction(payload) {
+// localId doubles as the sale's transactions/{id} doc ID when it syncs
+// (pass the sale's pre-assigned id), which is what makes a sync retry -
+// or two tabs flushing the same queue - idempotent.
+export function queueTransaction(payload, localId) {
+  const queue = getPendingTransactions();
+  if (localId && queue.some((entry) => entry.localId === localId)) {
+    return queue.find((entry) => entry.localId === localId);
+  }
   const entry = {
-    localId: `local_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+    localId: localId || `local_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
     queuedAt: new Date().toISOString(),
     payload,
   };
-  const queue = getPendingTransactions();
   queue.push(entry);
   savePendingTransactions(queue);
   return entry;

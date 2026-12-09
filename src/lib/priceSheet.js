@@ -1,17 +1,8 @@
 import * as XLSX from "xlsx";
+import { toLocalDateString } from "@/lib/format";
 
 const CATEGORY_LABEL = "category";
 const ITEM_NAME_LABEL = "item name";
-
-// Local-date parts, not toISOString() - a UTC-based ISO string can shift a
-// date backward by one day for timezones ahead of UTC (exactly the case
-// here, IST is UTC+5:30), silently recording the wrong "as of" date.
-function toDateString(date) {
-  const year = date.getFullYear();
-  const month = String(date.getMonth() + 1).padStart(2, "0");
-  const day = String(date.getDate()).padStart(2, "0");
-  return `${year}-${month}-${day}`;
-}
 
 function normalizeCell(value) {
   if (value == null) return "";
@@ -100,7 +91,9 @@ export function parsePriceSheetWorkbook(arrayBuffer) {
     const rawDate = row[asPerCol];
     let priceEffectiveDate = null;
     if (rawDate instanceof Date && !Number.isNaN(rawDate.getTime())) {
-      priceEffectiveDate = toDateString(rawDate);
+      // Local-date parts, not toISOString() - a spreadsheet date cell is a
+      // calendar day parsed as local midnight, which UTC would shift back.
+      priceEffectiveDate = toLocalDateString(rawDate);
     } else if (typeof rawDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(rawDate.trim())) {
       priceEffectiveDate = rawDate.trim();
     }

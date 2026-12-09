@@ -3,20 +3,43 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
 
-    // Products should be readable by anyone, but only updatable by an authenticated user (the shop owner).
+    // Access is granted by an allowlist, not by merely being signed in:
+    // anyone can create a Firebase Auth account against the public web API
+    // key if email/password sign-up is enabled, so request.auth != null
+    // alone would let a stranger read and rewrite everything. A user needs
+    // a users/{uid} doc (created by hand in the Firebase console - clients
+    // can never write one) that isn't marked active: false. Each get() is
+    // one billed read per request, cached across a transaction.
+    function userDoc() {
+      return /databases/$(database)/documents/users/$(request.auth.uid);
+    }
+    function isStaff() {
+      return request.auth != null && exists(userDoc()) && get(userDoc()).data.get('active', true) != false;
+    }
+
+    // Staff allowlist - a user may read only their own doc (the app checks
+    // it at sign-in to show a "no access" screen). Managed only from the
+    // Firebase console / Admin SDK.
+    match /users/{uid} {
+      allow get: if request.auth != null && request.auth.uid == uid;
+      allow list, write: if false;
+    }
+
+    // Products carry cost prices and margins, so they're staff-only too -
+    // nothing in the app reads them signed-out (the Python price-update
+    // script and Cloud Functions use the Admin SDK, which bypasses rules).
     match /products/{productId} {
-      allow read: if true;
-      allow write: if request.auth != null;
+      allow read, write: if isStaff();
     }
 
     // Transactions should only be readable and writable by an authenticated user.
     match /transactions/{transactionId} {
-      allow read, write: if request.auth != null;
+      allow read, write: if isStaff();
     }
 
     // Customer data should only be readable and writable by an authenticated user.
     match /customers/{customerId} {
-      allow read, write: if request.auth != null;
+      allow read, write: if isStaff();
     }
 
     // Per-customer ledger entries (Tally/Khata Phase 1 - credit sales,
@@ -24,13 +47,13 @@ service cloud.firestore {
     // subcollections, so this needs its own block even though it lives
     // under customers/{customerId} - same access model as the parent doc.
     match /customers/{customerId}/entries/{entryId} {
-      allow read, write: if request.auth != null;
+      allow read, write: if isStaff();
     }
 
     // Supplier data (Tally/Khata Phase 2 - payables). Same access model as
     // customers, its receivables-side mirror.
     match /suppliers/{supplierId} {
-      allow read, write: if request.auth != null;
+      allow read, write: if isStaff();
     }
 
     // Per-supplier ledger entries (credit purchases, payments made, opening
@@ -38,20 +61,20 @@ service cloud.firestore {
     // Rules don't inherit to subcollections, so this needs its own block
     // even though it lives under suppliers/{supplierId}.
     match /suppliers/{supplierId}/entries/{entryId} {
-      allow read, write: if request.auth != null;
+      allow read, write: if isStaff();
     }
 
     // Returns are an audit trail against a transaction - same access model
     // as transactions themselves.
     match /returns/{returnId} {
-      allow read, write: if request.auth != null;
+      allow read, write: if isStaff();
     }
 
     // Per-transaction running total of already-returned quantity, used only
     // to keep concurrent returns from over-refunding stock (see
     // commitReturnToFirestore in src/app/transactions/page.js).
     match /returnSummaries/{transactionId} {
-      allow read, write: if request.auth != null;
+      allow read, write: if isStaff();
     }
 
     // Itemized supplier purchase receipts (Receive Stock feature) - the
@@ -60,14 +83,14 @@ service cloud.firestore {
     // receiveStockWithVoucher in src/lib/purchases.js). Same access model
     // as everything else - no role infra exists to tighten this further.
     match /purchases/{purchaseId} {
-      allow read, write: if request.auth != null;
+      allow read, write: if isStaff();
     }
 
     // Itemized supplier returns (Debit Note feature) - the return-side
     // mirror of purchases/{id} above, see returnStockToSupplierWithVoucher
     // in src/lib/purchases.js. Same access model as everything else.
     match /purchaseReturns/{purchaseReturnId} {
-      allow read, write: if request.auth != null;
+      allow read, write: if isStaff();
     }
 
     // Payables/Receivables "Stock Entry" (Tally page's Stock Entries tab) -
@@ -76,7 +99,7 @@ service cloud.firestore {
     // purchases/purchaseReturns - no role infra exists to tighten this
     // further yet.
     match /stockEntries/{entryId} {
-      allow read, write: if request.auth != null;
+      allow read, write: if isStaff();
     }
 
     // Chart of Accounts (Tally Phase 4 - double-entry engine, additive to
@@ -88,9 +111,9 @@ service cloud.firestore {
     // openingBalanceDate, createdBy, createdAt are write-once. Never
     // hard-deletable - soft-disable via isActive instead.
     match /accounts/{accountId} {
-      allow read: if request.auth != null;
-      allow create: if request.auth != null;
-      allow update: if request.auth != null
+      allow read: if isStaff();
+      allow create: if isStaff();
+      allow update: if isStaff()
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['currentBalance', 'isActive', 'name']);
       allow delete: if false;
     }
@@ -102,12 +125,12 @@ service cloud.firestore {
     // nothing in accounting.js ever updates or deletes an entry doc once
     // written, so that's enforced here too (Phase 5).
     match /accounts/{accountId}/entries/{entryId} {
-      allow read: if request.auth != null;
-      allow create: if request.auth != null;
+      allow read: if isStaff();
+      allow create: if isStaff();
       allow update, delete: if false;
     }
 
-    // Vouchers (Receipt/Payment/Journal/Contra) - the accounting engine's
+    // Vouchers (Receipt/Payment/Journal/Contra/Sales/Purchase) - the accounting engine's
     // source-of-truth entries. Phase 5: the mutation contract
     // accounting.js already followed by convention is now enforced here.
     // A voucher can only ever be created active, or transition
@@ -119,17 +142,23 @@ service cloud.firestore {
     // client-side validation before any write; this only guards the
     // create/update/delete *shape*, not the accounting arithmetic itself.
     match /vouchers/{voucherId} {
-      allow read: if request.auth != null;
-      allow create: if request.auth != null
+      allow read: if isStaff();
+      allow create: if isStaff()
         && request.resource.data.status == 'active'
         && request.resource.data.cancelledAt == null
         && request.resource.data.reversalVoucherId == null
         && request.resource.data.lines is list
         && request.resource.data.lines.size() >= 2;
-      allow update: if request.auth != null
+      allow update: if isStaff()
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'cancelledAt', 'cancelledBy', 'reversalVoucherId'])
         && resource.data.status == 'active'
-        && request.resource.data.status == 'cancelled';
+        && request.resource.data.status == 'cancelled'
+        // Only hand-entered (VoucherForm) vouchers may be cancelled - a
+        // voucher posted by a sale/return/Khata action/purchase/stock entry
+        // has a customer/supplier balance, stock and source record that
+        // cancelling the voucher alone would leave out of step (see
+        // isVoucherCancellable in src/lib/accounting.js).
+        && resource.data.get('source', null) == 'manual';
       allow delete: if false;
     }
 
@@ -138,9 +167,9 @@ service cloud.firestore {
     // Phase 5: seq may only increase (monotonic), never deleted - a gap or
     // rewind would be evidence of an out-of-band write.
     match /counters/{counterId} {
-      allow read: if request.auth != null;
-      allow create: if request.auth != null;
-      allow update: if request.auth != null && request.resource.data.seq > resource.data.seq;
+      allow read: if isStaff();
+      allow create: if isStaff();
+      allow update: if isStaff() && request.resource.data.seq > resource.data.seq;
       allow delete: if false;
     }
 
@@ -149,7 +178,7 @@ service cloud.firestore {
     // SDK, which bypasses these rules entirely - clients never write here,
     // so a buggy or malicious client can't falsify the P&L.
     match /monthly_ledger_balances/{bucketId} {
-      allow read: if request.auth != null;
+      allow read: if isStaff();
       allow write: if false;
     }
 
@@ -158,7 +187,7 @@ service cloud.firestore {
     // change. Written only by the Cloud Function via the Admin SDK;
     // clients can read for review but never write, update, or delete.
     match /audit_logs/{logId} {
-      allow read: if request.auth != null;
+      allow read: if isStaff();
       allow write: if false;
     }
   }

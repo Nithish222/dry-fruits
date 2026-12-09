@@ -1,12 +1,12 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
-import { collection, getDocs, doc, onSnapshot, runTransaction, serverTimestamp } from "firebase/firestore";
+import { collection, getDoc, getDocs, doc, onSnapshot, runTransaction, serverTimestamp, writeBatch } from "firebase/firestore";
 import { db } from "@/lib/firebase";
 import { useAuth } from "@/components/AuthProvider";
 import ReceiptModal from "@/components/ReceiptModal";
 import PaymentModal from "@/components/PaymentModal";
 import CustomerLookupModal from "@/components/CustomerLookupModal";
-import { formatINR, roundKg, roundRs, LOW_STOCK_THRESHOLD_KG, CREDIT_LIMIT_WARNING_THRESHOLD } from "@/lib/format";
+import { formatINR, roundKg, roundRs, LOW_STOCK_THRESHOLD_KG, CREDIT_LIMIT_WARNING_THRESHOLD, toShopDateString, normalizePhoneNumber, isValidPhoneNumber } from "@/lib/format";
 import { getPendingTransactions, isOfflineError, queueTransaction, removePendingTransaction } from "@/lib/offlineQueue";
 import { readVoucherPostContext, writeVoucherPost } from "@/lib/accounting";
 import { buildSalesVoucherLines } from "@/lib/khataVouchers";
@@ -36,15 +36,36 @@ const NO_SPINNER_INPUT_CLASS = "[appearance:textfield] [&::-webkit-outer-spin-bu
 // Runs the stock-checked, atomic Firestore write for one sale. Shared by the
 // live checkout flow and the background sync of queued offline sales, so a
 // queued sale is validated against current stock exactly like a live one.
-async function commitTransactionToFirestore(payload) {
-  const transactionRef = doc(collection(db, "transactions"));
+//
+// Idempotent: the sale's transactions/{id} doc ID is fixed before the first
+// attempt (payload.saleId, or the queue entry's localId for sales queued
+// before saleId existed) and the transaction bails out without writing if
+// that doc already exists. So a sale whose commit reached Firestore but
+// whose reply was lost (then queued and retried), or a queued sale flushed
+// by two open tabs at once, is only ever recorded once - stock, revenue
+// and vouchers are never doubled. Returns { transactionRef, alreadyCommitted }.
+async function commitTransactionToFirestore(payload, fallbackId) {
+  const saleId = payload.saleId || fallbackId;
+  const transactionRef = saleId ? doc(db, "transactions", saleId) : doc(collection(db, "transactions"));
+  // Customer doc ID - the resolved id (existing customer, or the
+  // normalized 10-digit phone for a new one). Older queued payloads only
+  // carry phoneNumber, which was the id convention at the time.
+  const customerId = payload.customer.id || payload.customer.phoneNumber;
   // Only created/written when this sale has a credit component - see below.
-  const creditEntryRef = doc(collection(db, "customers", payload.customer.phoneNumber, "entries"));
+  const creditEntryRef = doc(collection(db, "customers", customerId, "entries"));
+  let alreadyCommitted = false;
   // Plain reference-data read, outside the transaction - same pattern
   // VoucherForm.js already uses for its account picker.
   const systemAccounts = await getSystemAccounts();
 
   await runTransaction(db, async (transaction) => {
+    alreadyCommitted = false;
+    const existingSale = await transaction.get(transactionRef);
+    if (existingSale.exists()) {
+      alreadyCommitted = true;
+      return; // already recorded - no writes
+    }
+
     const productUpdates = [];
     // Cost at the moment of sale, read fresh from the same product doc
     // already fetched below for stock validation - NOT from payload.items'
@@ -73,7 +94,14 @@ async function commitTransactionToFirestore(payload) {
 
       // Round on every write so repeated decimal subtractions across many
       // sales don't drift into floating-point noise like 98.35000000000001.
-      productUpdates.push({ ref: productRef, newStock: roundKg(currentStock - item.weight_kg) });
+      // salesCount = how many sales included this product, kept running
+      // here so the Register can sort by popularity without reading every
+      // past transaction (see backfillProductSalesCounts below).
+      productUpdates.push({
+        ref: productRef,
+        newStock: roundKg(currentStock - item.weight_kg),
+        salesCount: (productDoc.data().salesCount || 0) + 1,
+      });
     }
 
     // Missing cost price contributes ₹0 to COGS rather than being excluded
@@ -87,7 +115,7 @@ async function commitTransactionToFirestore(payload) {
       }
     }
 
-    const customerRef = doc(db, "customers", payload.customer.phoneNumber);
+    const customerRef = doc(db, "customers", customerId);
     const customerDoc = await transaction.get(customerRef);
     // Positive = customer owes the shop. Computed from this same read
     // rather than FieldValue.increment(), matching how stock is already
@@ -96,7 +124,9 @@ async function commitTransactionToFirestore(payload) {
 
     // Reads only, still - same rule the rest of this transaction already
     // follows (every read before any write).
-    const voucherDate = payload.createdAt.slice(0, 10);
+    // IST calendar date of the sale - payload.createdAt is a UTC ISO
+    // string, so slicing it would date a pre-05:30 sale to the day before.
+    const voucherDate = toShopDateString(new Date(payload.createdAt));
     const voucherLines = buildSalesVoucherLines({ payment: payload.payment, grandTotal: payload.grandTotal, cogsAmount, systemAccounts });
     const voucherContext = await readVoucherPostContext(transaction, { lines: voucherLines, voucherType: "sales", date: voucherDate });
 
@@ -141,14 +171,14 @@ async function commitTransactionToFirestore(payload) {
       createdAt: payload.createdAt ? new Date(payload.createdAt) : serverTimestamp(),
       payment: payload.payment,
       customer: {
-        id: payload.customer.phoneNumber,
+        id: customerId,
         name: payload.customer.name,
         phoneNumber: payload.customer.phoneNumber,
       },
     });
 
     for (const update of productUpdates) {
-      transaction.update(update.ref, { stock_kg: update.newStock });
+      transaction.update(update.ref, { stock_kg: update.newStock, salesCount: update.salesCount });
     }
 
     writeVoucherPost(transaction, {
@@ -161,8 +191,32 @@ async function commitTransactionToFirestore(payload) {
     });
   });
 
-  return transactionRef;
+  return { transactionRef, alreadyCommitted };
 }
+
+// One-time migration for catalogs created before salesCount existed: if
+// any product is missing the field, recount from past transactions once
+// and write absolute counts (every product gets one, 0 included, so this
+// doesn't run again). New products are created with salesCount: 0.
+async function backfillProductSalesCounts(products) {
+  const counts = {};
+  const snapshot = await getDocs(collection(db, "transactions"));
+  snapshot.docs.forEach((txDoc) => {
+    for (const item of txDoc.data().items || []) {
+      counts[item.id] = (counts[item.id] || 0) + 1;
+    }
+  });
+  // Firestore batches cap at 500 writes.
+  for (let i = 0; i < products.length; i += 400) {
+    const batch = writeBatch(db);
+    for (const product of products.slice(i, i + 400)) {
+      batch.update(doc(db, "products", product.id), { salesCount: counts[product.id] || 0 });
+    }
+    await batch.commit();
+  }
+}
+
+const FLUSH_LOCK_NAME = "pos-offline-queue-flush";
 
 export default function Home() {
   const { user } = useAuth();
@@ -171,8 +225,7 @@ export default function Home() {
   const [searchQuery, setSearchQuery] = useState("");
   const [categoryFilter, setCategoryFilter] = useState("");
   const [sortBy, setSortBy] = useState("popularity"); // "popularity" | "az" | "price"
-  const [productSalesCounts, setProductSalesCounts] = useState({}); // { [productId]: timesOrdered }
-  const [popularityLoading, setPopularityLoading] = useState(true);
+  const salesCountBackfillStarted = useRef(false);
   const [cart, setCart] = useState([]);
   const billPanelRef = useRef(null);
   const [priceType, setPriceType] = useState("retail");
@@ -205,6 +258,7 @@ export default function Home() {
   const [showCustomerSuggestions, setShowCustomerSuggestions] = useState(false);
   const [selectedCustomer, setSelectedCustomer] = useState(null); // To store the selected customer object
   const [allCustomers, setAllCustomers] = useState(null); // Lazily-loaded, filtered client-side (see fetchCustomerSuggestions below)
+  const customersLoadFailedRef = useRef(false); // allCustomers is a [] stand-in, not the real list
 
   // Real-time listener instead of a one-shot fetch: Firestore serves the
   // cached snapshot instantly on (re)subscribe, so switching tabs and back
@@ -229,30 +283,16 @@ export default function Home() {
     return () => unsubscribe();
   }, []);
 
-  // One-shot, not a live listener - "most popular" doesn't need to update
-  // mid-shift, just be roughly right for sorting the catalog. Counts how
-  // many past sales included each product (line-item occurrences, not
-  // total weight - "ordered often" reads as more useful for "popular" than
-  // "ordered in bulk a couple times").
+  // Popularity comes from each product's running salesCount (how many
+  // sales included it - line-item occurrences, not total weight), kept up
+  // to date by checkout itself. Only a catalog that predates the field
+  // needs the one-time backfill, which reads past transactions once.
   useEffect(() => {
-    async function fetchPopularity() {
-      try {
-        const snapshot = await getDocs(collection(db, "transactions"));
-        const counts = {};
-        snapshot.docs.forEach((doc) => {
-          for (const item of doc.data().items || []) {
-            counts[item.id] = (counts[item.id] || 0) + 1;
-          }
-        });
-        setProductSalesCounts(counts);
-      } catch (error) {
-        console.error("Error computing product popularity: ", error);
-      } finally {
-        setPopularityLoading(false);
-      }
-    }
-    fetchPopularity();
-  }, []);
+    if (loading || salesCountBackfillStarted.current) return;
+    if (!products.some((p) => p.salesCount == null)) return;
+    salesCountBackfillStarted.current = true;
+    backfillProductSalesCounts(products).catch((error) => console.error("Error backfilling product sales counts: ", error));
+  }, [loading, products]);
 
   // Non-blocking - warms systemAccounts.js's cache so the first checkout of
   // the day doesn't pay the extra round-trip, and so a missing/renamed
@@ -266,16 +306,20 @@ export default function Home() {
 
   // Flush any offline-queued sales to Firestore, one at a time, stopping the
   // moment we hit connectivity trouble again so we don't spam retries.
+  //
+  // Every open Register tab shares this localStorage queue. Correctness
+  // doesn't depend on only one tab flushing - each sale's commit is
+  // idempotent (see commitTransactionToFirestore) - but a Web Lock keeps
+  // tabs from racing each other for no reason, and flushingRef stops the
+  // initial flush and an "online" event from overlapping in this tab.
+  const flushingRef = useRef(false);
   useEffect(() => {
     let cancelled = false;
 
-    async function flushQueue() {
-      const queue = getPendingTransactions();
-      if (queue.length === 0) return;
-      setSyncing(true);
-      for (const entry of queue) {
+    async function flushEntries() {
+      for (const entry of getPendingTransactions()) {
         try {
-          await commitTransactionToFirestore(entry.payload);
+          await commitTransactionToFirestore(entry.payload, entry.localId);
           removePendingTransaction(entry.localId);
         } catch (error) {
           if (isOfflineError(error)) break;
@@ -284,9 +328,27 @@ export default function Home() {
           console.error(`Failed to sync queued transaction ${entry.localId}: `, error);
         }
       }
-      if (!cancelled) {
-        setPendingCount(getPendingTransactions().length);
-        setSyncing(false);
+    }
+
+    async function flushQueue() {
+      if (flushingRef.current || getPendingTransactions().length === 0) return;
+      flushingRef.current = true;
+      setSyncing(true);
+      try {
+        if (typeof navigator !== "undefined" && navigator.locks?.request) {
+          // ifAvailable: another tab already flushing - let it finish.
+          await navigator.locks.request(FLUSH_LOCK_NAME, { ifAvailable: true }, async (lock) => {
+            if (lock) await flushEntries();
+          });
+        } else {
+          await flushEntries();
+        }
+      } finally {
+        flushingRef.current = false;
+        if (!cancelled) {
+          setPendingCount(getPendingTransactions().length);
+          setSyncing(false);
+        }
       }
     }
 
@@ -328,6 +390,7 @@ export default function Home() {
         }
       } catch (error) {
         console.error("Error loading customers: ", error);
+        customersLoadFailedRef.current = true;
         if (!cancelled) setAllCustomers([]);
       }
     })();
@@ -347,7 +410,8 @@ export default function Home() {
     }
 
     const nameQuery = customerName.trim().toLowerCase();
-    const phoneQuery = customerPhoneNumber.trim().toLowerCase();
+    // Digits only, so "98765 43210" still matches a stored "9876543210".
+    const phoneQuery = customerPhoneNumber.replace(/\D/g, "");
 
     const handler = setTimeout(() => {
       if (!nameQuery && !phoneQuery) {
@@ -359,7 +423,7 @@ export default function Home() {
 
       const suggestions = allCustomers.filter((customer) => {
         const matchesName = !nameQuery || (customer.name || "").toLowerCase().includes(nameQuery);
-        const matchesPhone = !phoneQuery || (customer.phoneNumber || "").toLowerCase().includes(phoneQuery);
+        const matchesPhone = !phoneQuery || (customer.phoneNumber || "").replace(/\D/g, "").includes(phoneQuery);
         return matchesName && matchesPhone;
       });
       setCustomerSuggestions(suggestions);
@@ -398,7 +462,7 @@ export default function Home() {
         return aPrice - bPrice;
       }
       // "popularity" (default) - most-ordered first, ties broken alphabetically
-      const countDiff = (productSalesCounts[b.id] || 0) - (productSalesCounts[a.id] || 0);
+      const countDiff = (b.salesCount || 0) - (a.salesCount || 0);
       return countDiff !== 0 ? countDiff : a.name.localeCompare(b.name);
     });
 
@@ -619,19 +683,69 @@ export default function Home() {
     resetOrderState();
   };
 
-  // Best-effort - drawn from the same client-side customer list the
-  // suggestion dropdown already loads, so it can be a snapshot behind a
-  // just-recorded payment elsewhere. Fine for a warning, not a hard limit.
-  const currentCustomerBalance =
-    allCustomers?.find((c) => c.phoneNumber === customerPhoneNumber)?.balance || 0;
+  // customers/{id} for this sale: the picked customer's own id, else an
+  // existing customer whose stored number normalizes to the same digits
+  // (covers customers saved before numbers were normalized, whose doc ID
+  // may still contain spaces), else the normalized number itself.
+  const resolveCustomerId = (customers) => {
+    if (selectedCustomer?.id) return selectedCustomer.id;
+    const normalized = normalizePhoneNumber(customerPhoneNumber);
+    const existing = customers?.find((c) => normalizePhoneNumber(c.phoneNumber || c.id) === normalized);
+    return existing?.id || normalized;
+  };
 
-  const openPaymentModal = () => {
+  // The suggestion list may not have loaded yet (or failed, e.g. offline)
+  // - resolving against it then would miss an older customer whose doc ID
+  // has spaces and split their balance across two records. Load it now if
+  // so (Firestore serves the cached copy when offline).
+  const loadCustomersForCheckout = async () => {
+    if (allCustomers !== null && !customersLoadFailedRef.current) return allCustomers;
+    try {
+      const snapshot = await getDocs(collection(db, "customers"));
+      const list = snapshot.docs.map((d) => ({ id: d.id, ...d.data() }));
+      customersLoadFailedRef.current = false;
+      setAllCustomers(list);
+      return list;
+    } catch (error) {
+      console.error("Could not load customers for checkout: ", error);
+      return allCustomers || [];
+    }
+  };
+
+  // Resolved once when the payment modal opens, then used by checkout.
+  const [checkoutCustomerId, setCheckoutCustomerId] = useState(null);
+
+  // Read fresh from Firestore when the payment modal opens, not from the
+  // suggestion list (loaded once per session, so it can miss a payment or
+  // credit sale recorded since). Still a warning threshold, not a hard limit.
+  const [currentCustomerBalance, setCurrentCustomerBalance] = useState(0);
+
+  const openPaymentModal = async () => {
     if (cart.length === 0 || reviewTotal <= 0) return; // unreachable via normal flow - goToReview already guarded this
     // Validate customer details
-    if (!customerName || !customerPhoneNumber) {
+    if (!customerName.trim() || !customerPhoneNumber.trim()) {
       alert("Please enter customer name and phone number.");
       return;
     }
+    // A customer picked from the list is already on file (possibly from
+    // before numbers were validated), so only a newly typed number is held
+    // to the 10-digit rule.
+    if (!selectedCustomer && !isValidPhoneNumber(normalizePhoneNumber(customerPhoneNumber))) {
+      alert("Please enter a valid 10-digit phone number.");
+      return;
+    }
+    const customers = await loadCustomersForCheckout();
+    const customerId = resolveCustomerId(customers);
+    setCheckoutCustomerId(customerId);
+    let balance = customers.find((c) => c.id === customerId)?.balance || 0;
+    try {
+      const snap = await getDoc(doc(db, "customers", customerId));
+      balance = snap.exists() ? snap.data().balance || 0 : 0;
+    } catch (error) {
+      // Offline with nothing cached - fall back to the session list.
+      console.error("Could not refresh customer balance: ", error);
+    }
+    setCurrentCustomerBalance(balance);
     setShowPaymentModal(true);
   };
 
@@ -652,12 +766,21 @@ export default function Home() {
     setShowPaymentModal(false);
 
     const now = new Date();
+    const customer = {
+      id: checkoutCustomerId || resolveCustomerId(allCustomers),
+      name: customerName.trim(),
+      phoneNumber: normalizePhoneNumber(customerPhoneNumber),
+    };
     const payload = {
+      // Fixed before the first attempt so a retry (or a queued copy of a
+      // sale whose reply was lost) writes the same doc - see
+      // commitTransactionToFirestore.
+      saleId: doc(collection(db, "transactions")).id,
       items: cart.map((item) => ({
         id: item.id, name: item.name, weight_kg: item.weight_kg, billedPrice: getEffectiveBilledPrice(item),
         cost_price_per_kg: item.cost_price_per_kg ?? null,
       })),
-      customer: { name: customerName, phoneNumber: customerPhoneNumber },
+      customer,
       priceType,
       grandTotal: reviewTotal,
       payment,
@@ -678,12 +801,12 @@ export default function Home() {
       grandTotal: reviewTotal,
       priceType,
       createdAt: now,
-      customer: { name: customerName, phoneNumber: customerPhoneNumber },
+      customer: { name: customer.name, phoneNumber: customer.phoneNumber },
       payment,
     });
 
     try {
-      const transactionRef = await commitTransactionToFirestore(payload);
+      const { transactionRef } = await commitTransactionToFirestore(payload);
       setReceiptData(buildReceipt(transactionRef.id));
       setShowReceipt(true);
     } catch (error) {
@@ -691,7 +814,7 @@ export default function Home() {
         // No connection right now - queue it locally and let the sync
         // effect flush it to Firestore once we're back online. The
         // cashier still gets a printable receipt for the customer.
-        const entry = queueTransaction(payload);
+        const entry = queueTransaction(payload, payload.saleId);
         setPendingCount(getPendingTransactions().length);
         setReceiptData(buildReceipt(`Pending-${entry.localId.slice(-6)}`));
         setShowReceipt(true);
@@ -745,7 +868,7 @@ export default function Home() {
           </div>
 
           <div className="lg:flex-1 lg:overflow-y-auto pr-2 pt-1">
-            {loading || (sortBy === "popularity" && popularityLoading) ? (
+            {loading ? (
               <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-4 gap-4">
                 {Array.from({ length: CATALOG_SKELETON_TILES }).map((_, i) => (
                   <Skeleton key={i} className="h-40 rounded-2xl" />

@@ -58,15 +58,24 @@ export default function CustomerLookupModal({ isOpen, onClose, onBillCustomer, i
     async function fetchHistory() {
       setLoadingHistory(true);
       try {
-        // Filtered by phone only (no orderBy) so this doesn't require a
-        // composite Firestore index; sorted client-side instead.
-        const q = query(
-          collection(db, "transactions"),
-          where("customer.phoneNumber", "==", selectedCustomer.phoneNumber)
-        );
-        const snapshot = await getDocs(q);
-        const list = snapshot.docs
-          .map((doc) => ({ id: doc.id, ...doc.data() }))
+        // Filtered by customer doc id only (no orderBy) so this doesn't
+        // require a composite Firestore index; sorted client-side instead.
+        // customer.id (not phoneNumber) so a customer saved before phone
+        // numbers were normalized still sees sales stored with the
+        // normalized number.
+        // Plus a phoneNumber query: the earliest sales (before checkout
+        // started writing customer.id) only carry the phone as typed.
+        const customerId = selectedCustomer.id || selectedCustomer.phoneNumber;
+        const queries = [query(collection(db, "transactions"), where("customer.id", "==", customerId))];
+        if (selectedCustomer.phoneNumber) {
+          queries.push(query(collection(db, "transactions"), where("customer.phoneNumber", "==", selectedCustomer.phoneNumber)));
+        }
+        const snapshots = await Promise.all(queries.map((q) => getDocs(q)));
+        const byId = new Map();
+        for (const snapshot of snapshots) {
+          for (const d of snapshot.docs) byId.set(d.id, { id: d.id, ...d.data() });
+        }
+        const list = [...byId.values()]
           .sort((a, b) => (b.createdAt?.seconds || 0) - (a.createdAt?.seconds || 0));
         setTransactions(list);
       } catch (error) {
@@ -87,7 +96,7 @@ export default function CustomerLookupModal({ isOpen, onClose, onBillCustomer, i
     async function fetchEntries() {
       setLoadingEntries(true);
       try {
-        const snapshot = await getDocs(collection(db, "customers", selectedCustomer.phoneNumber, "entries"));
+        const snapshot = await getDocs(collection(db, "customers", selectedCustomer.id || selectedCustomer.phoneNumber, "entries"));
         const list = snapshot.docs
           .map((doc) => ({ id: doc.id, ...doc.data() }))
           .sort((a, b) => (a.createdAt?.seconds || 0) - (b.createdAt?.seconds || 0)); // oldest first - a statement reads top to bottom
@@ -154,8 +163,8 @@ export default function CustomerLookupModal({ isOpen, onClose, onBillCustomer, i
       const createdBy = { uid: user?.uid || null, email: user?.email || null };
       const result =
         activeForm === "opening"
-          ? await recordCustomerOpeningBalanceWithVoucher({ customerId: selectedCustomer.phoneNumber, amount: amountNum, note, createdBy })
-          : await recordCustomerPaymentWithVoucher({ customerId: selectedCustomer.phoneNumber, amount: amountNum, note, createdBy });
+          ? await recordCustomerOpeningBalanceWithVoucher({ customerId: selectedCustomer.id || selectedCustomer.phoneNumber, amount: amountNum, note, createdBy })
+          : await recordCustomerPaymentWithVoucher({ customerId: selectedCustomer.id || selectedCustomer.phoneNumber, amount: amountNum, note, createdBy });
       setSelectedCustomer((prev) => (prev ? { ...prev, balance: result.newBalance } : prev));
       setEntriesRefreshKey((key) => key + 1);
       setActiveForm(null);

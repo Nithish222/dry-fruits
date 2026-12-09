@@ -8,6 +8,62 @@ export const LOW_STOCK_THRESHOLD_KG = 5;
 // global placeholder, not a per-customer setting yet - adjust freely.
 export const CREDIT_LIMIT_WARNING_THRESHOLD = 5000;
 
+// The shop runs on IST. Every "what day is it" calculation goes through
+// these helpers rather than toISOString().slice(0, 10), which is UTC and
+// dates anything posted between 00:00 and 05:30 IST to the previous day
+// (and on 1 April, into the previous financial year's voucher series).
+// Pinned to Asia/Kolkata explicitly (not the runtime's local zone) so the
+// server-side Tally export route on Vercel (UTC) agrees with the browser.
+export const SHOP_TIME_ZONE = "Asia/Kolkata";
+const SHOP_DATE_FORMATTER = new Intl.DateTimeFormat("en-GB", {
+  timeZone: SHOP_TIME_ZONE,
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+});
+
+// "YYYY-MM-DD" for the given instant, as a calendar date in IST.
+export function toShopDateString(date = new Date()) {
+  const parts = Object.fromEntries(SHOP_DATE_FORMATTER.formatToParts(date).map((p) => [p.type, p.value]));
+  return `${parts.year}-${parts.month}-${parts.day}`;
+}
+
+// Today's date in IST as "YYYY-MM-DD".
+export function todayStr() {
+  return toShopDateString(new Date());
+}
+
+// "YYYY-MM-DD" from a Date's own local calendar parts - for Dates that
+// already represent a calendar day (e.g. a spreadsheet date cell parsed as
+// local midnight) rather than an instant.
+export function toLocalDateString(date) {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, "0");
+  const day = String(date.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+}
+
+// The instant an IST calendar day ("YYYY-MM-DD") starts - IST has no DST,
+// so a fixed +05:30 offset is exact.
+export function shopDayStart(dateStr) {
+  return new Date(`${dateStr}T00:00:00+05:30`);
+}
+
+// Customer phone numbers double as customers/{id} doc IDs, so they must be
+// canonical: "98765 43210", "+91 98765-43210" and "9876543210" are the same
+// customer. Strips everything but digits, then a leading 91 country code or
+// 0 trunk prefix. Use isValidPhoneNumber() to require exactly 10 digits.
+export function normalizePhoneNumber(raw) {
+  let digits = String(raw ?? "").replace(/\D/g, "");
+  if (digits.length === 12 && digits.startsWith("91")) digits = digits.slice(2);
+  else if (digits.length === 11 && digits.startsWith("0")) digits = digits.slice(1);
+  return digits;
+}
+
+export function isValidPhoneNumber(phone) {
+  return /^\d{10}$/.test(phone);
+}
+
 // Rounds to paise precision so repeated addition/subtraction (a running
 // customer balance, credit amounts split off a total) doesn't accumulate
 // floating-point noise the way unrounded rupee math does.

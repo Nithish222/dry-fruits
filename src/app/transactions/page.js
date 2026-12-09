@@ -1,9 +1,10 @@
 "use client";
 import { useEffect, useMemo, useState } from "react";
-import { collection, doc, onSnapshot, query, orderBy, runTransaction, serverTimestamp } from "firebase/firestore";
+import { collection, doc, onSnapshot, query, orderBy, where, runTransaction, serverTimestamp, Timestamp } from "firebase/firestore";
 import { db } from "@/lib/firebase";
 import { useAuth } from "@/components/AuthProvider";
-import { formatINR, roundKg, roundRs, computeProfit, formatDateTime } from "@/lib/format";
+import { formatINR, roundKg, roundRs, computeProfit, formatDateTime, todayStr } from "@/lib/format";
+import { getDayStart } from "@/lib/dateRanges";
 import { readVoucherPostContext, writeVoucherPost } from "@/lib/accounting";
 import { buildReturnVoucherLines } from "@/lib/khataVouchers";
 import { getSystemAccounts } from "@/lib/systemAccounts";
@@ -128,7 +129,7 @@ async function commitReturnToFirestore({ originalTransactionId, itemsToReturn, r
     let customerRef = null;
     let customerDoc = null;
     if (creditReduction > 0) {
-      customerRef = doc(db, "customers", originalCustomer.phoneNumber);
+      customerRef = doc(db, "customers", originalCustomer.id || originalCustomer.phoneNumber);
       customerDoc = await transaction.get(customerRef);
       if (!customerDoc.exists()) {
         throw new Error("Customer record not found - cannot reverse credit.");
@@ -143,7 +144,7 @@ async function commitReturnToFirestore({ originalTransactionId, itemsToReturn, r
       cogsReversalAmount,
       systemAccounts,
     });
-    const voucherDate = new Date().toISOString().slice(0, 10);
+    const voucherDate = todayStr();
     const voucherContext = await readVoucherPostContext(transaction, { lines: voucherLines, voucherType: "journal", date: voucherDate });
 
     // ---- writes from here - every read above (existing + new) is done ----
@@ -151,6 +152,17 @@ async function commitReturnToFirestore({ originalTransactionId, itemsToReturn, r
       originalTransactionId,
       items: returnItems,
       refundAmount: roundedRefund,
+      // How the refund was split (credit-first), plus who it was for -
+      // stored so the Tally export can post it as a Credit Note without
+      // re-deriving the split from every earlier return.
+      creditReduction,
+      cashOrGpayRefund,
+      originalPaymentMode: originalPayment.mode || null,
+      customer: {
+        id: originalCustomer.id || originalCustomer.phoneNumber || null,
+        name: originalCustomer.name || null,
+        phoneNumber: originalCustomer.phoneNumber || null,
+      },
       reason,
       createdAt: serverTimestamp(),
       processedBy,
@@ -201,6 +213,12 @@ function getReturnStatus(tx, returnInfo) {
   return totalReturned >= totalSold - 0.0005 ? "full" : "partial";
 }
 
+// Sales History only subscribes to a recent window, not the whole
+// collection - a live listener on every sale ever made grows in reads and
+// load time with every sale. "Show older" widens it a step at a time;
+// null = everything.
+const HISTORY_WINDOWS_DAYS = [30, 90, 365, null];
+
 export default function TransactionsPage() {
   const { user } = useAuth();
   const [transactions, setTransactions] = useState([]);
@@ -211,13 +229,18 @@ export default function TransactionsPage() {
   const [showCustomerLookup, setShowCustomerLookup] = useState(false);
   const [returnTransaction, setReturnTransaction] = useState(null);
   const [isOnline, setIsOnline] = useState(() => (typeof navigator === "undefined" ? true : navigator.onLine));
+  const [windowIndex, setWindowIndex] = useState(0);
+  const windowDays = HISTORY_WINDOWS_DAYS[windowIndex];
 
   // Real-time listener instead of a one-shot fetch: Firestore serves the
   // cached snapshot instantly on (re)subscribe, so switching tabs and back
   // doesn't cause a visible reload, and it only pushes updates when sales
   // history actually changes in the DB.
   useEffect(() => {
-    const q = query(collection(db, "transactions"), orderBy("createdAt", "desc"));
+    const since = windowDays == null ? null : Timestamp.fromDate(getDayStart(windowDays - 1));
+    const q = since
+      ? query(collection(db, "transactions"), where("createdAt", ">=", since), orderBy("createdAt", "desc"))
+      : query(collection(db, "transactions"), orderBy("createdAt", "desc"));
     const unsubscribe = onSnapshot(
       q,
       (querySnapshot) => {
@@ -234,11 +257,14 @@ export default function TransactionsPage() {
       }
     );
     return () => unsubscribe();
-  }, []);
+  }, [windowDays]);
 
+  // Same window - a return is always processed after its sale, so every
+  // return against a sale in the window is in it too.
   useEffect(() => {
+    const since = windowDays == null ? null : Timestamp.fromDate(getDayStart(windowDays - 1));
     const unsubscribe = onSnapshot(
-      collection(db, "returns"),
+      since ? query(collection(db, "returns"), where("createdAt", ">=", since)) : collection(db, "returns"),
       (querySnapshot) => {
         setReturns(querySnapshot.docs.map((doc) => ({ id: doc.id, ...doc.data() })));
       },
@@ -247,7 +273,7 @@ export default function TransactionsPage() {
       }
     );
     return () => unsubscribe();
-  }, []);
+  }, [windowDays]);
 
   useEffect(() => {
     function handleOnline() {
@@ -317,7 +343,7 @@ export default function TransactionsPage() {
   const openCustomerLookup = (customer) => {
     if (!customer?.phoneNumber) return;
     setLookupCustomer({
-      id: customer.phoneNumber,
+      id: customer.id || customer.phoneNumber,
       name: customer.name,
       phoneNumber: customer.phoneNumber,
     });
@@ -572,6 +598,15 @@ export default function TransactionsPage() {
           )}
         </div>
       </Card>
+
+      <div className="flex items-center justify-between gap-3 mt-4 text-sm text-warmgray-500 dark:text-warmgray-400">
+        <span>{windowDays == null ? "Showing all sales." : `Showing sales from the last ${windowDays} days.`}</span>
+        {windowIndex < HISTORY_WINDOWS_DAYS.length - 1 && (
+          <Button variant="secondary" size="sm" onClick={() => setWindowIndex((i) => i + 1)} disabled={loading}>
+            {HISTORY_WINDOWS_DAYS[windowIndex + 1] == null ? "Show all" : `Show last ${HISTORY_WINDOWS_DAYS[windowIndex + 1]} days`}
+          </Button>
+        )}
+      </div>
 
       <CustomerLookupModal
         key={lookupCustomer?.id || "lookup-none"}

@@ -1,13 +1,9 @@
 import { collection, doc, increment, runTransaction, serverTimestamp } from "firebase/firestore";
 import { db } from "@/lib/firebase";
-import { roundKg, roundRs } from "@/lib/format";
+import { roundKg, roundRs, todayStr, normalizePhoneNumber, isValidPhoneNumber } from "@/lib/format";
 import { readVoucherPostContext, writeVoucherPost } from "@/lib/accounting";
 import { getSystemAccounts } from "@/lib/systemAccounts";
 import { buildCogsLinePair } from "@/lib/khataVouchers";
-
-function todayStr() {
-  return new Date().toISOString().slice(0, 10);
-}
 
 // Receivables/Payables "Stock Entry" - deliberately separate from both POS
 // checkout (src/app/page.js) and the itemized Receive Stock/Return to
@@ -158,8 +154,10 @@ async function resolvePartyForTransaction(transaction, { direction, existingPart
     return { ref, isNew: false, currentBalance: snap.data().balance || 0 };
   }
 
-  const trimmedPhone = (newCustomerPhone || "").trim();
+  // Same canonical 10-digit doc id checkout uses (see normalizePhoneNumber).
+  const trimmedPhone = normalizePhoneNumber(newCustomerPhone);
   if (!trimmedPhone) throw new Error("Phone number is required for a new customer.");
+  if (!isValidPhoneNumber(trimmedPhone)) throw new Error("Phone number must be 10 digits.");
   const ref = doc(db, "customers", trimmedPhone);
   const snap = await transaction.get(ref);
   if (snap.exists()) {

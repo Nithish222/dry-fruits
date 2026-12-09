@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { addDoc, collection, getDocs, serverTimestamp } from "firebase/firestore";
 import { db } from "@/lib/firebase";
 import { useAuth } from "@/components/AuthProvider";
-import { formatINR, roundRs } from "@/lib/format";
+import { formatINR, roundRs, todayStr } from "@/lib/format";
 import { returnStockToSupplierWithVoucher } from "@/lib/purchases";
 import Select from "@/components/ui/Select";
 import Input from "@/components/ui/Input";
@@ -13,10 +13,6 @@ import Button from "@/components/ui/Button";
 import Badge from "@/components/ui/Badge";
 import SupplierLookupModal from "@/components/SupplierLookupModal";
 import { Plus, Trash2 } from "@/components/ui/icons";
-
-function todayStr() {
-  return new Date().toISOString().slice(0, 10);
-}
 
 function emptyLine() {
   return { productId: "", weightKg: "", costPerKg: "" };
