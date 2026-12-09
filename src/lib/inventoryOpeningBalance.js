@@ -1,12 +1,8 @@
 import { collection, getDocs, runTransaction } from "firebase/firestore";
 import { db } from "@/lib/firebase";
-import { roundRs } from "@/lib/format";
+import { roundRs, todayStr } from "@/lib/format";
 import { readVoucherPostContext, writeVoucherPost } from "@/lib/accounting";
 import { getSystemAccounts } from "@/lib/systemAccounts";
-
-function todayStr() {
-  return new Date().toISOString().slice(0, 10);
-}
 
 // One-time bootstrap for shops that already had stock on the shelf before
 // Inventory became a tracked ledger asset - that stock was expensed under

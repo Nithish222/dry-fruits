@@ -4,7 +4,7 @@ import { collection, onSnapshot, orderBy, query, where } from "firebase/firestor
 import { db } from "@/lib/firebase";
 import { useAuth } from "@/components/AuthProvider";
 import { formatINR, roundRs, formatDate } from "@/lib/format";
-import { seedChartOfAccounts, cancelVoucher, ACCOUNT_CATEGORIES } from "@/lib/accounting";
+import { seedChartOfAccounts, cancelVoucher, isVoucherCancellable, ACCOUNT_CATEGORIES } from "@/lib/accounting";
 import { seedOpeningInventoryBalance } from "@/lib/inventoryOpeningBalance";
 import { SYSTEM_LEDGER_NAMES } from "@/lib/systemAccounts";
 import VoucherForm from "@/components/VoucherForm";
@@ -452,7 +452,7 @@ export default function AccountsPage() {
                         </Badge>
                       </Td>
                       <Td align="right">
-                        {voucher.status === "active" && (
+                        {isVoucherCancellable(voucher) && (
                           <button
                             onClick={() => setCancelTarget(voucher)}
                             aria-label="Cancel voucher"
@@ -500,7 +500,7 @@ export default function AccountsPage() {
                       <Badge variant={voucher.status === "active" ? "success" : "neutral"} size="sm">
                         {voucher.status}
                       </Badge>
-                      {voucher.status === "active" && (
+                      {isVoucherCancellable(voucher) && (
                         <button
                           onClick={() => setCancelTarget(voucher)}
                           aria-label="Cancel voucher"

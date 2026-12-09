@@ -1,6 +1,6 @@
 import { collection, doc, runTransaction, serverTimestamp } from "firebase/firestore";
 import { db } from "@/lib/firebase";
-import { formatINR, roundRs } from "@/lib/format";
+import { formatINR, roundRs, todayStr } from "@/lib/format";
 import { readVoucherPostContext, writeVoucherPost } from "@/lib/accounting";
 import { getSystemAccounts } from "@/lib/systemAccounts";
 
@@ -10,10 +10,6 @@ import { getSystemAccounts } from "@/lib/systemAccounts";
 // exactly, byte-for-byte, so LedgerStatement.js/CustomerLookupModal.js/
 // SupplierLookupModal.js need no changes to how they read entries) AND
 // posts one matching voucher, atomically in a single runTransaction.
-
-function todayStr() {
-  return new Date().toISOString().slice(0, 10);
-}
 
 // Pure - the sale/return COGS line-pair is symmetric, just dr/cr flipped: a
 // sale moves cost OUT of Inventory INTO COGS (dr COGS / cr Inventory); a

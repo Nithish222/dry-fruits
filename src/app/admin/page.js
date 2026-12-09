@@ -1,9 +1,10 @@
 "use client";
 import { useEffect, useState } from "react";
-import { addDoc, collection, deleteDoc, doc, getDocs, onSnapshot, serverTimestamp, writeBatch } from "firebase/firestore";
+import { addDoc, collection, doc, getDocs, onSnapshot, serverTimestamp, writeBatch } from "firebase/firestore";
 import { db, auth } from "@/lib/firebase";
-import { formatINR, roundKg, computeMargin, LOW_STOCK_THRESHOLD_KG, formatDate } from "@/lib/format";
+import { formatINR, roundKg, computeMargin, LOW_STOCK_THRESHOLD_KG, formatDate, todayStr } from "@/lib/format";
 import { parsePriceSheetWorkbook } from "@/lib/priceSheet";
+import { deleteProductWithVoucher } from "@/lib/stockAdjustments";
 import EditProductModal from "@/components/EditProductModal";
 import PageHeader from "@/components/ui/PageHeader";
 import Card from "@/components/ui/Card";
@@ -19,10 +20,6 @@ import { Table, THead, Th, Tr, Td } from "@/components/ui/Table";
 
 const SKELETON_ROWS = 3;
 const EMPTY_ADD_FORM = { name: "", tamilName: "", category: "", retailPrice: "", wholesalePrice: "", costPrice: "", stockValue: "", priceEffectiveDate: "" };
-
-function todayStr() {
-  return new Date().toISOString().slice(0, 10);
-}
 
 export default function AdminPage() {
   const [showUploadModal, setShowUploadModal] = useState(false);
@@ -143,6 +140,7 @@ export default function AdminPage() {
         wholesale_price_per_kg: wholesalePrice,
         cost_price_per_kg: costPrice,
         stock_kg: roundKg(stockValue),
+        salesCount: 0,
         price_effective_date: addForm.priceEffectiveDate || null,
         last_updated: serverTimestamp(),
       });
@@ -163,11 +161,17 @@ export default function AdminPage() {
       // sale already snapshotted its own name/weight/price into
       // transactions/{id}.items[] at checkout time, so historical receipts
       // and sales history keep rendering correctly with no live lookup.
-      await deleteDoc(doc(db, "products", product.id));
+      // Any stock still on hand is written off Inventory in the same
+      // transaction (see src/lib/stockAdjustments.js).
+      const user = auth.currentUser;
+      await deleteProductWithVoucher({
+        productId: product.id,
+        createdBy: { uid: user?.uid || null, email: user?.email || null },
+      });
       if (editingProduct?.id === product.id) closeEditModal();
     } catch (error) {
       console.error("Failed to delete product: ", error);
-      alert("Delete failed. Please try again.");
+      alert(`Delete failed: ${error.message || "please try again."}`);
     } finally {
       setDeletingId(null);
     }
@@ -195,17 +199,34 @@ export default function AdminPage() {
       const arrayBuffer = await selectedFile.arrayBuffer();
       const { category, items, skipped } = parsePriceSheetWorkbook(arrayBuffer);
 
+      // Matched on name *within the sheet's category*, so a same-named
+      // item in another category (e.g. "Premium" cashews vs "Broken")
+      // isn't overwritten and moved. A product with no category yet still
+      // matches by name alone, so older uncategorized items get adopted.
       const existingSnapshot = await getDocs(collection(db, "products"));
-      const existingByName = new Map(
-        existingSnapshot.docs.map((d) => [(d.data().name || "").trim().toLowerCase(), d])
-      );
+      const normalize = (value) => (value || "").trim().toLowerCase();
+      const sheetCategory = normalize(category);
+      const existingInCategory = new Map();
+      const existingUncategorized = new Map();
+      for (const d of existingSnapshot.docs) {
+        const productCategory = normalize(d.data().category);
+        const key = normalize(d.data().name);
+        if (productCategory === sheetCategory) existingInCategory.set(key, d);
+        else if (!productCategory && !existingUncategorized.has(key)) existingUncategorized.set(key, d);
+      }
 
-      const batch = writeBatch(db);
+      // Firestore batches cap at 500 writes - commit in chunks.
+      const BATCH_LIMIT = 400;
+      let batch = writeBatch(db);
+      let batchSize = 0;
+      const pendingCommits = [];
       let created = 0;
       let updated = 0;
 
       for (const item of items) {
-        const existingDoc = existingByName.get(item.name.trim().toLowerCase());
+        const key = normalize(item.name);
+        const existingDoc = existingInCategory.get(key) || existingUncategorized.get(key);
+        existingUncategorized.delete(key); // adopt at most once
         const fields = {
           category,
           cost_price_per_kg: item.costPrice,
@@ -224,13 +245,21 @@ export default function AdminPage() {
             name: item.name,
             tamil_name: item.tamilName || null,
             stock_kg: 0,
+            salesCount: 0,
             ...fields,
           });
           created += 1;
         }
+        batchSize += 1;
+        if (batchSize === BATCH_LIMIT) {
+          pendingCommits.push(batch.commit());
+          batch = writeBatch(db);
+          batchSize = 0;
+        }
       }
 
-      await batch.commit();
+      if (batchSize > 0) pendingCommits.push(batch.commit());
+      await Promise.all(pendingCommits);
 
       const skippedNote = skipped.length > 0 ? ` ${skipped.length} row${skipped.length === 1 ? "" : "s"} skipped: ${skipped.map((s) => s.reason).join(" ")}` : "";
       setUploadStatus({

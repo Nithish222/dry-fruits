@@ -2,10 +2,12 @@
 
 import { useAuth } from "@/components/AuthProvider";
 import { usePathname } from "next/navigation";
+import { signOut } from "firebase/auth";
+import { auth } from "@/lib/firebase";
 import Sidebar from "@/components/Sidebar";
 
 export default function AppShell({ children }) {
-  const { user, loading } = useAuth();
+  const { user, loading, hasAccess } = useAuth();
   const pathname = usePathname();
 
   if (loading) {
@@ -15,6 +17,27 @@ export default function AppShell({ children }) {
   // Don't show the main layout shell on the login page
   if (pathname === '/login') {
     return <>{children}</>;
+  }
+
+  // Signed in, but not on the staff allowlist (no users/{uid} doc, or
+  // marked inactive) - Firestore would reject every read anyway.
+  if (user && !hasAccess) {
+    return (
+      <div className="w-full h-screen flex items-center justify-center bg-cream-50 dark:bg-cream-950 px-4">
+        <div className="max-w-md w-full p-8 space-y-4 bg-white dark:bg-warmgray-900 rounded-2xl shadow-lg text-center">
+          <h1 className="text-xl font-black text-ink-900 dark:text-ink-50">No access</h1>
+          <p className="text-sm text-warmgray-600 dark:text-warmgray-400">
+            {user.email || "This account"} isn&apos;t set up to use this app yet. Ask the owner to give you access.
+          </p>
+          <button
+            onClick={() => signOut(auth)}
+            className="w-full py-3 px-4 font-bold text-white bg-clay-400 rounded-lg hover:bg-clay-600"
+          >
+            Sign out
+          </button>
+        </div>
+      </div>
+    );
   }
 
   // Show the main layout shell for all other authenticated pages

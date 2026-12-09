@@ -2,7 +2,9 @@
 import { useState } from "react";
 import { doc, increment, serverTimestamp, updateDoc } from "firebase/firestore";
 import { db } from "@/lib/firebase";
-import { roundKg, computeMargin } from "@/lib/format";
+import { roundKg, computeMargin, todayStr } from "@/lib/format";
+import { setProductStockWithVoucher } from "@/lib/stockAdjustments";
+import { useAuth } from "@/components/AuthProvider";
 import Modal from "@/components/ui/Modal";
 import Button from "@/components/ui/Button";
 import Input from "@/components/ui/Input";
@@ -14,10 +16,6 @@ const STOCK_MODE_OPTIONS = [
   { value: "set", label: "Set to" },
   { value: "add", label: "Add stock" },
 ];
-
-function todayStr() {
-  return new Date().toISOString().slice(0, 10);
-}
 
 // The one product-edit surface, shared by Price Setup's click-to-edit table
 // and the Dashboard's Low Stock Alerts "Restock" action - same component,
@@ -46,6 +44,7 @@ export default function EditProductModal({ product, onClose, onDelete, deletingI
   }));
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
+  const { user } = useAuth();
 
   if (!product) return null;
 
@@ -91,26 +90,41 @@ export default function EditProductModal({ product, onClose, onDelete, deletingI
     setSaving(true);
     setError("");
     try {
-      await updateDoc(doc(db, "products", product.id), {
+      const fields = {
         tamil_name: form.tamilName.trim() || null,
         category,
         retail_price_per_kg: retailPrice,
         wholesale_price_per_kg: wholesalePrice,
         cost_price_per_kg: costPrice,
         price_effective_date: form.priceEffectiveDate || null,
+      };
+      if (form.stockMode === "add") {
         // "Add" uses Firestore's atomic increment (safe without a read -
         // no transaction needed for a single-document update) rather than
         // computing currentStock + stockValueNum client-side, so two
         // restocks landing close together both apply instead of the second
-        // clobbering the first. "Set" still rounds and writes the absolute
-        // value, matching how this field always worked.
-        stock_kg: form.stockMode === "add" ? increment(roundKg(stockValueNum)) : roundKg(stockValueNum),
-        last_updated: serverTimestamp(),
-      });
+        // clobbering the first. Stock bought from a supplier belongs in
+        // Receive Stock, which posts the purchase to Inventory.
+        await updateDoc(doc(db, "products", product.id), {
+          ...fields,
+          stock_kg: increment(roundKg(stockValueNum)),
+          last_updated: serverTimestamp(),
+        });
+      } else {
+        // "Set" is a stock count correction - posted as a journal against
+        // Inventory/COGS in the same transaction so the books follow the
+        // shelf (see src/lib/stockAdjustments.js).
+        await setProductStockWithVoucher({
+          productId: product.id,
+          newStockKg: stockValueNum,
+          fields,
+          createdBy: { uid: user?.uid || null, email: user?.email || null },
+        });
+      }
       onClose();
     } catch (err) {
       console.error("Failed to update product: ", err);
-      setError("Save failed. Please try again.");
+      setError(err?.message ? `Save failed: ${err.message}` : "Save failed. Please try again.");
     } finally {
       setSaving(false);
     }

@@ -1,12 +1,8 @@
 import { collection, doc, increment, runTransaction, serverTimestamp } from "firebase/firestore";
 import { db } from "@/lib/firebase";
-import { roundKg, roundRs } from "@/lib/format";
+import { roundKg, roundRs, todayStr } from "@/lib/format";
 import { readVoucherPostContext, writeVoucherPost } from "@/lib/accounting";
 import { getSystemAccounts } from "@/lib/systemAccounts";
-
-function todayStr() {
-  return new Date().toISOString().slice(0, 10);
-}
 
 // Receive Stock - the itemized counterpart to khataVouchers.js's
 // recordSupplierPurchaseWithVoucher (amount-only, no items, no stock

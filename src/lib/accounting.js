@@ -1,6 +1,6 @@
 import { collection, doc, getDoc, getDocs, limit, query, runTransaction, serverTimestamp, setDoc, where, writeBatch } from "firebase/firestore";
 import { db } from "@/lib/firebase";
-import { roundRs } from "@/lib/format";
+import { roundRs, todayStr as getTodayStr } from "@/lib/format";
 
 // Tally Phase 4 - core double-entry engine. Generalizes lib/ledger.js's
 // pattern (read-then-compute-then-write inside one runTransaction, roundRs
@@ -137,12 +137,27 @@ export async function readVoucherPostContext(transaction, { lines, voucherType, 
   return { totalAmount, financialYear, accountDocsById, counterInfo };
 }
 
+// Where a voucher came from. Only "manual" vouchers (typed into
+// VoucherForm, which touch nothing but the books) may be cancelled from
+// the Accounts page: every other voucher is one half of a sale, return,
+// Khata action, purchase or stock entry whose customer/supplier balance,
+// stock and source record cancelVoucher can't see, so reversing just the
+// voucher would leave the books disagreeing with them. Untagged vouchers
+// (posted before this field existed) are treated as non-manual.
+export const VOUCHER_SOURCE_MANUAL = "manual";
+export const VOUCHER_SOURCE_SYSTEM = "system";
+export const VOUCHER_SOURCE_REVERSAL = "reversal";
+
+export function isVoucherCancellable(voucher) {
+  return voucher?.status === "active" && voucher?.source === VOUCHER_SOURCE_MANUAL;
+}
+
 // Write-phase half - call only once every read (this context's AND the
 // caller's own) is done. Stages the counter bump, per-account
 // balance/entries writes, and the voucher doc itself. Only ever `set()`s a
 // brand-new voucher doc - see cancelVoucher for the one place this module
 // ever updates an existing one.
-export function writeVoucherPost(transaction, { lines, voucherType, date, narration, createdBy, context }) {
+export function writeVoucherPost(transaction, { lines, voucherType, date, narration, createdBy, context, source = VOUCHER_SOURCE_SYSTEM }) {
   const { totalAmount, financialYear, accountDocsById, counterInfo } = context;
   const voucherRef = doc(collection(db, "vouchers"));
 
@@ -168,6 +183,7 @@ export function writeVoucherPost(transaction, { lines, voucherType, date, narrat
     cancelledBy: null,
     reversalVoucherId: null,
     reversesVoucherId: null,
+    source,
     createdBy,
     createdAt: serverTimestamp(),
   });
@@ -175,14 +191,15 @@ export function writeVoucherPost(transaction, { lines, voucherType, date, narrat
   return { voucherId: voucherRef.id, voucherNumber: counterInfo.voucherNumber };
 }
 
-// Posts a new voucher standalone (used by VoucherForm.js) - a thin wrapper
+// Posts a new voucher standalone (used by VoucherForm.js, tagged
+// source "manual" so it stays cancellable) - a thin wrapper
 // around the read/write pair above, identical external behavior to before
 // the Phase 6 split.
 export async function postVoucher({ voucherType, date, narration, lines, createdBy }) {
   let result;
   await runTransaction(db, async (transaction) => {
     const context = await readVoucherPostContext(transaction, { lines, voucherType, date });
-    result = writeVoucherPost(transaction, { lines, voucherType, date, narration, createdBy, context });
+    result = writeVoucherPost(transaction, { lines, voucherType, date, narration, createdBy, context, source: VOUCHER_SOURCE_MANUAL });
   });
   return result;
 }
@@ -195,7 +212,7 @@ export async function postVoucher({ voucherType, date, narration, lines, created
 // reversalVoucherId} write at the end of this function.
 export async function cancelVoucher({ voucherId, cancelledBy, reason }) {
   const voucherRef = doc(db, "vouchers", voucherId);
-  const todayStr = new Date().toISOString().slice(0, 10);
+  const todayStr = getTodayStr();
 
   let reversalVoucherNumber;
   await runTransaction(db, async (transaction) => {
@@ -203,6 +220,9 @@ export async function cancelVoucher({ voucherId, cancelledBy, reason }) {
     if (!voucherSnap.exists()) throw new Error("Voucher not found.");
     const original = voucherSnap.data();
     if (original.status !== "active") throw new Error("Voucher is already cancelled.");
+    if (original.source !== VOUCHER_SOURCE_MANUAL) {
+      throw new Error("Only manually entered vouchers can be cancelled here. This voucher was created by a sale, return, payment, purchase or stock entry - reverse it from there.");
+    }
 
     const reversedLines = original.lines.map((line) => ({ ...line, type: line.type === "dr" ? "cr" : "dr" }));
     const uniqueAccountIds = [...new Set(reversedLines.map((line) => line.accountId))];
@@ -236,6 +256,7 @@ export async function cancelVoucher({ voucherId, cancelledBy, reason }) {
       cancelledBy: null,
       reversalVoucherId: null,
       reversesVoucherId: voucherId,
+      source: VOUCHER_SOURCE_REVERSAL,
       createdBy: cancelledBy,
       createdAt: serverTimestamp(),
     });
@@ -300,7 +321,7 @@ export async function seedChartOfAccounts({ createdBy }) {
   const existing = await getDocs(query(collection(db, "accounts"), limit(1)));
   if (!existing.empty) throw new Error("Chart of Accounts already exists.");
 
-  const today = new Date().toISOString().slice(0, 10);
+  const today = getTodayStr();
   const batch = writeBatch(db);
   const idByKey = new Map();
 
@@ -348,7 +369,7 @@ export async function addAccount({ name, parentGroupId, category, normalBalance,
   const dupes = await getDocs(query(collection(db, "accounts"), where("name", "==", trimmedName)));
   if (!dupes.empty) throw new Error(`An account named "${trimmedName}" already exists.`);
 
-  const today = new Date().toISOString().slice(0, 10);
+  const today = getTodayStr();
   const ref = doc(collection(db, "accounts"));
   await setDoc(ref, {
     name: trimmedName,
