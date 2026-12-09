@@ -1,0 +1,271 @@
+// Firestore security rules tests - run with `npm run test:rules` (needs
+// Java 21+ on PATH for the emulator). Uses a demo- project id, so it can
+// only ever talk to the local emulator, never the live dryfruits-app.
+//
+// Each test replays the exact write shapes the app's transactions make
+// (src/app/page.js checkout, transactions/page.js returns,
+// lib/stockEntries.js, EditProductModal/stockAdjustments, accounting.js
+// cancelVoucher) under three identities: staff (has users/{uid}), a
+// signed-in stranger (no users doc), and a deactivated user.
+import { readFileSync } from "node:fs";
+import { after, before, beforeEach, describe, test } from "node:test";
+import { assertFails, assertSucceeds, initializeTestEnvironment } from "@firebase/rules-unit-testing";
+import {
+  collection, deleteDoc, doc, getDoc, getDocs, runTransaction, serverTimestamp, setDoc, updateDoc,
+} from "firebase/firestore";
+
+const PROJECT_ID = "demo-dryfruits";
+let env;
+
+const STAFF = "staff-uid";
+const STRANGER = "stranger-uid";
+const INACTIVE = "inactive-uid";
+
+const ACCOUNTS = {
+  cash: { name: "Cash", category: "asset", normalBalance: "dr" },
+  debtors: { name: "Sundry Debtors (Customers)", category: "asset", normalBalance: "dr" },
+  sales: { name: "Sales Account", category: "income", normalBalance: "cr" },
+  cogs: { name: "Cost of Goods Sold", category: "expense", normalBalance: "dr" },
+  inventory: { name: "Inventory", category: "asset", normalBalance: "dr" },
+};
+
+function voucherDoc(overrides = {}) {
+  return {
+    voucherType: "sales",
+    voucherNumber: "SALE/2026-27/0001",
+    financialYear: "2026-27",
+    date: "2026-12-10",
+    narration: "test",
+    lines: [
+      { accountId: "cash", type: "dr", amount: 100, category: "asset" },
+      { accountId: "sales", type: "cr", amount: 100, category: "income" },
+    ],
+    totalAmount: 100,
+    status: "active",
+    cancelledAt: null,
+    cancelledBy: null,
+    reversalVoucherId: null,
+    reversesVoucherId: null,
+    source: "system",
+    createdBy: { uid: STAFF, email: "staff@example.com" },
+    createdAt: serverTimestamp(),
+    ...overrides,
+  };
+}
+
+before(async () => {
+  env = await initializeTestEnvironment({
+    projectId: PROJECT_ID,
+    firestore: { rules: readFileSync(new URL("../firestore.rules", import.meta.url), "utf8") },
+  });
+});
+
+after(async () => {
+  await env?.cleanup();
+});
+
+beforeEach(async () => {
+  await env.clearFirestore();
+  await env.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await setDoc(doc(db, "users", STAFF), { name: "Staff", active: true });
+    await setDoc(doc(db, "users", INACTIVE), { name: "Gone", active: false });
+    await setDoc(doc(db, "products", "cashew"), {
+      name: "Cashew", category: "Nuts", stock_kg: 50, salesCount: 3,
+      cost_price_per_kg: 700, retail_price_per_kg: 900, wholesale_price_per_kg: 820,
+    });
+    for (const [id, a] of Object.entries(ACCOUNTS)) {
+      await setDoc(doc(db, "accounts", id), {
+        ...a, isGroup: false, parentGroupId: null, openingBalance: 0, openingBalanceDate: "2026-04-01",
+        currentBalance: 0, isSystemAccount: true, isActive: true, createdBy: null,
+      });
+    }
+    await setDoc(doc(db, "counters", "sales_2026-27"), { seq: 5 });
+    await setDoc(doc(db, "customers", "9876543210"), { name: "Ravi", phoneNumber: "9876543210", balance: 200 });
+    await setDoc(doc(db, "transactions", "sale-1"), {
+      items: [{ id: "cashew", name: "Cashew", weight_kg: 1, billedPrice: 900, subtotal: 900, costPriceAtSale: 700 }],
+      grandTotal: 900, payment: { mode: "credit", amountReceived: 0, creditAmount: 900 },
+      customer: { id: "9876543210", name: "Ravi", phoneNumber: "9876543210" },
+    });
+    await setDoc(doc(db, "vouchers", "manual-v"), voucherDoc({ voucherType: "journal", source: "manual" }));
+    await setDoc(doc(db, "vouchers", "system-v"), voucherDoc({ source: "system" }));
+    const legacy = voucherDoc();
+    delete legacy.source;
+    await setDoc(doc(db, "vouchers", "legacy-v"), legacy);
+  });
+});
+
+const dbAs = (uid) => (uid ? env.authenticatedContext(uid) : env.unauthenticatedContext()).firestore();
+
+// The full credit-sale transaction commitTransactionToFirestore runs.
+async function creditSale(db, saleId = "sale-new") {
+  return runTransaction(db, async (tx) => {
+    const saleRef = doc(db, "transactions", saleId);
+    if ((await tx.get(saleRef)).exists()) return "skipped";
+    const productRef = doc(db, "products", "cashew");
+    const product = await tx.get(productRef);
+    const customerRef = doc(db, "customers", "9876543210");
+    const customer = await tx.get(customerRef);
+    const counterRef = doc(db, "counters", "sales_2026-27");
+    const counter = await tx.get(counterRef);
+    const accountRefs = ["debtors", "sales", "cogs", "inventory"].map((id) => doc(db, "accounts", id));
+    const accounts = [];
+    for (const ref of accountRefs) accounts.push(await tx.get(ref));
+
+    tx.update(customerRef, { balance: customer.data().balance + 900 });
+    tx.set(doc(collection(db, "customers", "9876543210", "entries")), {
+      type: "debit", amount: 900, note: "Credit sale", sourceTxnId: saleId, createdAt: serverTimestamp(),
+    });
+    tx.set(saleRef, {
+      items: [{ id: "cashew", name: "Cashew", weight_kg: 1, billedPrice: 900, subtotal: 900, costPriceAtSale: 700 }],
+      grandTotal: 900, createdAt: new Date(), payment: { mode: "credit", amountReceived: 0, creditAmount: 900 },
+      customer: { id: "9876543210", name: "Ravi", phoneNumber: "9876543210" },
+    });
+    tx.update(productRef, { stock_kg: product.data().stock_kg - 1, salesCount: product.data().salesCount + 1 });
+    tx.set(counterRef, { seq: counter.data().seq + 1, updatedAt: serverTimestamp() }, { merge: true });
+    accounts.forEach((snap, i) => {
+      tx.set(accountRefs[i], { currentBalance: (snap.data().currentBalance || 0) + 1 }, { merge: true });
+      tx.set(doc(collection(accountRefs[i], "entries")), {
+        type: "debit", amount: 1, note: "x", voucherId: "v", voucherType: "sales", voucherNumber: "n", createdAt: serverTimestamp(),
+      });
+    });
+    tx.set(doc(collection(db, "vouchers")), voucherDoc({
+      lines: [
+        { accountId: "debtors", type: "dr", amount: 900, category: "asset" },
+        { accountId: "sales", type: "cr", amount: 900, category: "income" },
+        { accountId: "cogs", type: "dr", amount: 700, category: "expense" },
+        { accountId: "inventory", type: "cr", amount: 700, category: "asset" },
+      ],
+    }));
+    return "written";
+  });
+}
+
+// cancelVoucher's write shape against an existing voucher.
+async function cancel(db, voucherId) {
+  return runTransaction(db, async (tx) => {
+    const ref = doc(db, "vouchers", voucherId);
+    await tx.get(ref);
+    const counterRef = doc(db, "counters", "sales_2026-27");
+    const counter = await tx.get(counterRef);
+    const reversalRef = doc(collection(db, "vouchers"));
+    tx.set(counterRef, { seq: counter.data().seq + 1, updatedAt: serverTimestamp() }, { merge: true });
+    tx.set(reversalRef, voucherDoc({ source: "reversal", reversesVoucherId: voucherId }));
+    tx.update(ref, { status: "cancelled", cancelledAt: serverTimestamp(), cancelledBy: { uid: STAFF }, reversalVoucherId: reversalRef.id });
+  });
+}
+
+describe("access allowlist", () => {
+  test("signed-out users can't read products (cost prices)", async () => {
+    await assertFails(getDoc(doc(dbAs(null), "products", "cashew")));
+  });
+
+  for (const [label, uid] of [["a signed-in user with no users doc", STRANGER], ["a deactivated user", INACTIVE]]) {
+    test(`${label} is denied reads and writes`, async () => {
+      const db = dbAs(uid);
+      await assertFails(getDoc(doc(db, "products", "cashew")));
+      await assertFails(getDocs(collection(db, "transactions")));
+      await assertFails(getDoc(doc(db, "customers", "9876543210")));
+      await assertFails(updateDoc(doc(db, "products", "cashew"), { retail_price_per_kg: 1 }));
+      await assertFails(creditSale(db));
+    });
+  }
+
+  test("users docs: own doc readable, nothing else, never writable", async () => {
+    const db = dbAs(STAFF);
+    await assertSucceeds(getDoc(doc(db, "users", STAFF)));
+    await assertFails(getDoc(doc(db, "users", INACTIVE)));
+    await assertFails(getDocs(collection(db, "users")));
+    await assertFails(setDoc(doc(db, "users", STAFF), { name: "Staff", active: true, role: "owner" }));
+    // A stranger can't grant themselves access.
+    await assertFails(setDoc(doc(dbAs(STRANGER), "users", STRANGER), { active: true }));
+    // ...but can read their own (missing) doc, which is how the app shows "No access".
+    await assertSucceeds(getDoc(doc(dbAs(STRANGER), "users", STRANGER)));
+  });
+});
+
+describe("staff flows", () => {
+  test("full credit-sale checkout transaction", async () => {
+    await assertSucceeds(creditSale(dbAs(STAFF)));
+  });
+
+  test("re-committing the same sale id is a no-op (idempotent offline sync)", async () => {
+    const db = dbAs(STAFF);
+    await creditSale(db, "sale-dup");
+    const second = await assertSucceeds(creditSale(db, "sale-dup"));
+    if (second !== "skipped") throw new Error(`expected skipped, got ${second}`);
+  });
+
+  test("return transaction", async () => {
+    const db = dbAs(STAFF);
+    await assertSucceeds(runTransaction(db, async (tx) => {
+      const original = await tx.get(doc(db, "transactions", "sale-1"));
+      const summaryRef = doc(db, "returnSummaries", "sale-1");
+      await tx.get(summaryRef);
+      const productRef = doc(db, "products", "cashew");
+      const product = await tx.get(productRef);
+      const customerRef = doc(db, "customers", "9876543210");
+      const customer = await tx.get(customerRef);
+      const returnRef = doc(collection(db, "returns"));
+      tx.set(returnRef, {
+        originalTransactionId: original.id, items: [], refundAmount: 900, creditReduction: 900, cashOrGpayRefund: 0,
+        originalPaymentMode: "credit", customer: { id: "9876543210", name: "Ravi", phoneNumber: "9876543210" },
+        reason: "", createdAt: serverTimestamp(), processedBy: { uid: STAFF },
+      });
+      tx.set(summaryRef, { returnedByItem: { cashew: 1 }, creditReversed: 900 }, { merge: true });
+      tx.update(productRef, { stock_kg: product.data().stock_kg + 1 });
+      tx.set(customerRef, { balance: customer.data().balance - 900 }, { merge: true });
+      tx.set(doc(collection(db, "customers", "9876543210", "entries")), { type: "credit", amount: 900, createdAt: serverTimestamp() });
+      tx.set(doc(collection(db, "vouchers")), voucherDoc({ voucherType: "journal" }));
+    }));
+  });
+
+  test("stock entry create", async () => {
+    await assertSucceeds(setDoc(doc(collection(dbAs(STAFF), "stockEntries")), {
+      direction: "out", partyName: "Ravi", amount: 500, paymentStatus: "pending", stockStatus: "pending", createdAt: serverTimestamp(),
+    }));
+  });
+
+  test("price edit, stock count correction, product delete", async () => {
+    const db = dbAs(STAFF);
+    await assertSucceeds(updateDoc(doc(db, "products", "cashew"), { retail_price_per_kg: 950, last_updated: serverTimestamp() }));
+    await assertSucceeds(runTransaction(db, async (tx) => {
+      const ref = doc(db, "products", "cashew");
+      await tx.get(ref);
+      tx.update(ref, { stock_kg: 48, last_updated: serverTimestamp() });
+      tx.set(doc(collection(db, "vouchers")), voucherDoc({ voucherType: "journal" }));
+    }));
+    await assertSucceeds(deleteDoc(doc(db, "products", "cashew")));
+  });
+
+  test("manual voucher can be cancelled", async () => {
+    await assertSucceeds(cancel(dbAs(STAFF), "manual-v"));
+  });
+
+  test("system and untagged vouchers can't be cancelled", async () => {
+    await assertFails(cancel(dbAs(STAFF), "system-v"));
+    await assertFails(cancel(dbAs(STAFF), "legacy-v"));
+  });
+});
+
+describe("existing invariants still hold", () => {
+  test("vouchers can't be deleted or edited outside the cancel shape", async () => {
+    const db = dbAs(STAFF);
+    await assertFails(deleteDoc(doc(db, "vouchers", "manual-v")));
+    await assertFails(updateDoc(doc(db, "vouchers", "manual-v"), { totalAmount: 1 }));
+  });
+
+  test("counters only move forward", async () => {
+    await assertFails(setDoc(doc(dbAs(STAFF), "counters", "sales_2026-27"), { seq: 1 }));
+  });
+
+  test("account structure is immutable after creation", async () => {
+    await assertFails(updateDoc(doc(dbAs(STAFF), "accounts", "cash"), { category: "income" }));
+  });
+
+  test("Cloud-Function-only collections reject client writes", async () => {
+    const db = dbAs(STAFF);
+    await assertFails(setDoc(doc(db, "monthly_ledger_balances", "x"), { amount: 1 }));
+    await assertFails(setDoc(doc(db, "audit_logs", "x"), { a: 1 }));
+  });
+});
