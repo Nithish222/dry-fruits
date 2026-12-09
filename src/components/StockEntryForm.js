@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { addDoc, collection, doc, getDoc, getDocs, serverTimestamp, setDoc } from "firebase/firestore";
+import { addDoc, collection, onSnapshot, serverTimestamp } from "firebase/firestore";
 import { db } from "@/lib/firebase";
 import { useAuth } from "@/components/AuthProvider";
 import { formatINR, roundRs } from "@/lib/format";
@@ -63,19 +63,18 @@ export default function StockEntryForm({ customers, suppliers }) {
   const [successMessage, setSuccessMessage] = useState("");
 
   useEffect(() => {
-    async function fetchProducts() {
-      setLoadingProducts(true);
-      try {
-        const snapshot = await getDocs(collection(db, "products"));
+    const unsubscribe = onSnapshot(
+      collection(db, "products"),
+      (snapshot) => {
         setProducts(snapshot.docs.map((d) => ({ id: d.id, ...d.data() })).sort((a, b) => a.name.localeCompare(b.name)));
-      } catch (err) {
+        setLoadingProducts(false);
+      },
+      (err) => {
         console.error("Failed to load products: ", err);
-        setProducts([]);
-      } finally {
         setLoadingProducts(false);
       }
-    }
-    fetchProducts();
+    );
+    return () => unsubscribe();
   }, []);
 
   const isIn = direction === "in";
@@ -86,10 +85,17 @@ export default function StockEntryForm({ customers, suppliers }) {
   const update = (patch) => setForm((prev) => ({ ...prev, ...patch }));
 
   const trimmedName = form.partyName.trim();
-  const matchedParty = useMemo(
-    () => partyList.find((p) => (p.name || "").toLowerCase() === trimmedName.toLowerCase()),
+  // Matched (not just filtered) against the full party list, so two
+  // different parties sharing a name are both visible here - auto-picking
+  // "whichever comes first" would silently post this entry to the wrong
+  // one's balance, so an ambiguous match blocks submit instead (see
+  // canSubmit) rather than guessing.
+  const matchingParties = useMemo(
+    () => partyList.filter((p) => (p.name || "").toLowerCase() === trimmedName.toLowerCase()),
     [partyList, trimmedName]
   );
+  const matchedParty = matchingParties[0] || null;
+  const isAmbiguousMatch = matchingParties.length > 1;
   // Only a brand-new customer needs this up front - customers are keyed by
   // phone number everywhere else (checkout, CustomerLookupModal), so one
   // can't be created without it. A brand-new supplier uses an
@@ -137,16 +143,8 @@ export default function StockEntryForm({ customers, suppliers }) {
         stock_kg: 0,
         last_updated: serverTimestamp(),
       });
-      const created = {
-        id: docRef.id,
-        name,
-        category: "",
-        retail_price_per_kg: sellPrice,
-        wholesale_price_per_kg: sellPrice,
-        cost_price_per_kg: costPrice,
-        stock_kg: 0,
-      };
-      setProducts((prev) => [...prev, created].sort((a, b) => a.name.localeCompare(b.name)));
+      // products is live via onSnapshot above, so no local append needed -
+      // the listener picks up the new doc within one round trip.
       updateItem(key, { productId: docRef.id, creatingProduct: false, newProductName: "", newProductBusy: false, newProductError: "" });
     } catch (err) {
       console.error("Failed to create product: ", err);
@@ -182,6 +180,7 @@ export default function StockEntryForm({ customers, suppliers }) {
 
   const canSubmit =
     trimmedName.length > 0 &&
+    !isAmbiguousMatch &&
     amount > 0 &&
     !(needsPhoneForNewCustomer && !form.phoneNumber.trim()) &&
     (!hasItems || (itemsValid && !hasDuplicateProduct)) &&
@@ -194,40 +193,22 @@ export default function StockEntryForm({ customers, suppliers }) {
     setError("");
   };
 
-  const resolveParty = async () => {
-    if (isIn) {
-      if (matchedParty) return { partyId: matchedParty.id, partyName: matchedParty.name };
-      const docRef = await addDoc(collection(db, "suppliers"), {
-        name: trimmedName,
-        phone: "",
-        notes: "",
-        balance: 0,
-        createdAt: serverTimestamp(),
-      });
-      return { partyId: docRef.id, partyName: trimmedName };
-    }
-    if (matchedParty) return { partyId: matchedParty.phoneNumber, partyName: matchedParty.name };
-    const trimmedPhone = form.phoneNumber.trim();
-    const customerRef = doc(db, "customers", trimmedPhone);
-    const existingDoc = await getDoc(customerRef);
-    if (!existingDoc.exists()) {
-      await setDoc(customerRef, { name: trimmedName, phoneNumber: trimmedPhone, balance: 0, createdAt: serverTimestamp() });
-    }
-    return { partyId: trimmedPhone, partyName: trimmedName };
-  };
-
+  // Party matching/creation now happens inside createStockEntry's own
+  // transaction (src/lib/stockEntries.js) - this form only tells it which
+  // party was matched (if any), so a failed entry write can never leave
+  // behind an orphan customer/supplier doc with nothing pointing to it.
   const handleSubmit = async () => {
     if (!canSubmit) return;
     setSubmitting(true);
     setError("");
     setSuccessMessage("");
     try {
-      const { partyId, partyName } = await resolveParty();
       const createdBy = { uid: user?.uid || null, email: user?.email || null };
       await createStockEntry({
         direction,
-        partyId,
-        partyName,
+        partyName: trimmedName,
+        existingPartyId: isIn ? matchedParty?.id : matchedParty?.phoneNumber,
+        newCustomerPhone: !isIn ? form.phoneNumber.trim() : undefined,
         items: form.items.map((it) => ({
           productId: it.productId,
           productName: products.find((p) => p.id === it.productId)?.name || "",
@@ -243,7 +224,7 @@ export default function StockEntryForm({ customers, suppliers }) {
         createdBy,
       });
       setSuccessMessage(
-        `Saved ₹${formatINR(amount)} ${isIn ? "payable to" : "receivable from"} ${partyName}${
+        `Saved ₹${formatINR(amount)} ${isIn ? "payable to" : "receivable from"} ${trimmedName}${
           hasItems ? ` - stock marked ${stockStatus === "done" ? stockVerb.toLowerCase() : "pending"}` : ""
         }.`
       );

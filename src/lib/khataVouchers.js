@@ -22,7 +22,7 @@ function todayStr() {
 // amount rounds to 0 - validateLines() rejects zero-amount lines, so an
 // all-missing-cost-price sale/return simply omits the pair instead of
 // posting one.
-function buildCogsLinePair({ amount, reversal = false, systemAccounts }) {
+export function buildCogsLinePair({ amount, reversal = false, systemAccounts }) {
   const { cogsExpense, inventoryAsset } = systemAccounts;
   const rounded = roundRs(amount);
   if (!(rounded > 0)) return [];

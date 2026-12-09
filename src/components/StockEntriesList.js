@@ -50,7 +50,7 @@ function EntryRow({ entry }) {
     setBusy(true);
     setStockError("");
     try {
-      await markStockEntryStockDone({ entryId: entry.id });
+      await markStockEntryStockDone({ entryId: entry.id, createdBy });
     } catch (err) {
       console.error("Failed to mark stock done: ", err);
       setStockError(err.message || "Failed - try again.");
