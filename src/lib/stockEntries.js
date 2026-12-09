@@ -1,6 +1,6 @@
 import { collection, doc, increment, runTransaction, serverTimestamp } from "firebase/firestore";
 import { db } from "@/lib/firebase";
-import { formatINR, roundKg, roundRs } from "@/lib/format";
+import { roundKg, roundRs } from "@/lib/format";
 import { readVoucherPostContext, writeVoucherPost } from "@/lib/accounting";
 import { getSystemAccounts } from "@/lib/systemAccounts";
 import { buildCogsLinePair } from "@/lib/khataVouchers";
@@ -114,12 +114,15 @@ function writeStockMovement(transaction, { reads, direction }) {
   }
 }
 
-function buildStockEntryVoucherLines({ direction, paidNow, creditAmount, amount, cogsAmount, systemAccounts }) {
-  const { cash, salesRevenue, customerReceivables, supplierPayables, inventoryAsset } = systemAccounts;
+function buildStockEntryVoucherLines({ direction, paidNow, paymentMode, creditAmount, amount, cogsAmount, systemAccounts }) {
+  const { cash, gpayClearing, salesRevenue, customerReceivables, supplierPayables, inventoryAsset } = systemAccounts;
   const lines = [];
   if (direction === "in") {
+    // Same cash/UPI choice markStockEntryPaymentDone offers for a supplier
+    // payment made later - customer receipts stay cash-only on both paths.
+    const paidFrom = paymentMode === "gpay" ? gpayClearing : cash;
     lines.push({ accountId: inventoryAsset.id, type: "dr", amount, category: inventoryAsset.category });
-    if (paidNow > 0) lines.push({ accountId: cash.id, type: "cr", amount: paidNow, category: cash.category });
+    if (paidNow > 0) lines.push({ accountId: paidFrom.id, type: "cr", amount: paidNow, category: paidFrom.category });
     if (creditAmount > 0) lines.push({ accountId: supplierPayables.id, type: "cr", amount: creditAmount, category: supplierPayables.category });
   } else {
     if (paidNow > 0) lines.push({ accountId: cash.id, type: "dr", amount: paidNow, category: cash.category });
@@ -179,6 +182,7 @@ export async function createStockEntry({
   invoiceNumber,
   note,
   paymentStatus, // "pending" | "done"
+  paymentMode = "cash", // "cash" | "gpay" - only used for a stock-in paid at creation
   stockStatus, // "pending" | "done" - meaningless (forced "done") when items is empty
   createdBy,
   date = todayStr(),
@@ -223,7 +227,7 @@ export async function createStockEntry({
     const stockReads = stockAlreadyDone && hasItems ? await readStockMovementTargets(transaction, { items: cleanItems, direction }) : [];
     const cogsAmount = stockAlreadyDone ? computeCogsAmount(cleanItems) : 0;
     const voucherType = direction === "in" ? "purchase" : "sales";
-    const voucherLines = buildStockEntryVoucherLines({ direction, paidNow, creditAmount, amount, cogsAmount, systemAccounts });
+    const voucherLines = buildStockEntryVoucherLines({ direction, paidNow, paymentMode, creditAmount, amount, cogsAmount, systemAccounts });
     const voucherContext = await readVoucherPostContext(transaction, { lines: voucherLines, voucherType, date });
 
     // ---- writes - every read above is done ----
@@ -293,6 +297,7 @@ export async function markStockEntryPaymentDone({ entryId, paymentMode = "cash",
   const entryRef = doc(db, "stockEntries", entryId);
   const date = todayStr();
   const systemAccounts = await getSystemAccounts();
+  let settledAmount = 0;
 
   await runTransaction(db, async (transaction) => {
     const entrySnap = await transaction.get(entryRef);
@@ -305,9 +310,18 @@ export async function markStockEntryPaymentDone({ entryId, paymentMode = "cash",
     const khataSnap = await transaction.get(khataRef);
     if (!khataSnap.exists()) throw new Error("Account not found.");
     const currentBalance = khataSnap.data().balance || 0;
-    const amount = roundRs(entry.amount);
-    if (amount > currentBalance) {
-      throw new Error(`Cannot pay ₹${formatINR(amount)} - only ₹${formatINR(currentBalance)} is owed.`);
+    // The party's balance is one running total across every entry and every
+    // regular Khata action. If part of this entry was already settled
+    // through Khata's "Record Payment", the balance can be below the entry
+    // amount - refusing outright would leave the entry stuck "pending"
+    // forever. Instead settle only what's still owed (never push the
+    // balance negative), and if nothing is owed, just flip the status.
+    const amount = roundRs(Math.min(roundRs(entry.amount), Math.max(currentBalance, 0)));
+    settledAmount = amount;
+
+    if (!(amount > 0)) {
+      transaction.update(entryRef, { paymentStatus: "done", paidAmount: 0, paymentUpdatedAt: serverTimestamp() });
+      return;
     }
 
     const { cash, gpayClearing, supplierPayables, customerReceivables } = systemAccounts;
@@ -344,8 +358,9 @@ export async function markStockEntryPaymentDone({ entryId, paymentMode = "cash",
       createdBy,
       context: voucherContext,
     });
-    transaction.update(entryRef, { paymentStatus: "done", paymentUpdatedAt: serverTimestamp() });
+    transaction.update(entryRef, { paymentStatus: "done", paidAmount: amount, paymentUpdatedAt: serverTimestamp() });
   });
+  return { paidAmount: settledAmount };
 }
 
 // Moves the physical stock and, for a stock-out whose cost is known,

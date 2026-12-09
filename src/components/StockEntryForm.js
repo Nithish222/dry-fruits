@@ -54,6 +54,7 @@ export default function StockEntryForm({ customers, suppliers }) {
   const [form, setForm] = useState(emptyForm());
   const [paymentStatus, setPaymentStatus] = useState("pending");
   const [stockStatus, setStockStatus] = useState("pending");
+  const [paymentMode, setPaymentMode] = useState("cash");
 
   const [products, setProducts] = useState([]);
   const [loadingProducts, setLoadingProducts] = useState(true);
@@ -178,18 +179,29 @@ export default function StockEntryForm({ customers, suppliers }) {
     (it) => it.productId && Number(it.weightKg) > 0 && (isIn ? Number(it.costPerKg) >= 0 : Number(it.sellPerKg) > 0)
   );
 
+  // Delivering now can't take more than is on the shelf - createStockEntry
+  // enforces this inside its transaction too, but catching it here means
+  // the user sees it while typing instead of only after pressing Save.
+  const isOverDelivery = (item) => {
+    if (isIn || stockStatus !== "done" || !item.productId) return false;
+    const product = products.find((p) => p.id === item.productId);
+    return Number(item.weightKg) > (product?.stock_kg || 0);
+  };
+  const hasOverDelivery = hasItems && form.items.some(isOverDelivery);
+
   const canSubmit =
     trimmedName.length > 0 &&
     !isAmbiguousMatch &&
     amount > 0 &&
     !(needsPhoneForNewCustomer && !form.phoneNumber.trim()) &&
-    (!hasItems || (itemsValid && !hasDuplicateProduct)) &&
+    (!hasItems || (itemsValid && !hasDuplicateProduct && !hasOverDelivery)) &&
     !submitting;
 
   const resetForm = () => {
     setForm(emptyForm());
     setPaymentStatus("pending");
     setStockStatus("pending");
+    setPaymentMode("cash");
     setError("");
   };
 
@@ -220,6 +232,7 @@ export default function StockEntryForm({ customers, suppliers }) {
         invoiceNumber: form.invoiceNumber.trim(),
         note: form.note.trim(),
         paymentStatus,
+        paymentMode: isIn ? paymentMode : "cash",
         stockStatus,
         createdBy,
       });
@@ -266,7 +279,12 @@ export default function StockEntryForm({ customers, suppliers }) {
               <option key={p.id || p.phoneNumber} value={p.name} />
             ))}
           </datalist>
-          {matchedParty && (
+          {isAmbiguousMatch ? (
+            <p className="text-xs font-semibold text-rust-600 dark:text-rust-400 mt-1.5">
+              {matchingParties.length} {partyNoun.toLowerCase()}s are named &quot;{matchingParties[0].name}&quot; - rename one in Khata first
+              {isIn ? "" : ` (phones: ${matchingParties.map((p) => p.phoneNumber).join(", ")})`} so this entry can&apos;t go to the wrong one.
+            </p>
+          ) : matchedParty && (
             <p className="text-xs text-warmgray-400 mt-1.5">
               Existing {partyNoun.toLowerCase()} - current balance ₹{formatINR(matchedParty.balance || 0)}.
             </p>
@@ -419,7 +437,9 @@ export default function StockEntryForm({ customers, suppliers }) {
                     )}
                   </div>
                   <div className="flex items-center justify-between text-xs">
-                    <span className="text-warmgray-400">{product ? `Current stock: ${product.stock_kg ?? 0}kg` : ""}</span>
+                    <span className={isOverDelivery(item) ? "font-semibold text-rust-600 dark:text-rust-400" : "text-warmgray-400"}>
+                      {product ? `${isOverDelivery(item) ? "Only " : "Current stock: "}${product.stock_kg ?? 0}kg${isOverDelivery(item) ? " in stock" : ""}` : ""}
+                    </span>
                     <div className="flex items-center gap-3">
                       {!isIn && margin !== null && (
                         <span className={margin >= 0 ? "text-sage-600 dark:text-sage-400 font-semibold" : "text-rust-600 dark:text-rust-400 font-semibold"}>
@@ -478,6 +498,12 @@ export default function StockEntryForm({ customers, suppliers }) {
         <div>
           <label className="block text-xs font-bold uppercase tracking-wide text-warmgray-500 dark:text-warmgray-400 mb-2">Payment</label>
           <ToggleGroup options={PAYMENT_OPTIONS} value={paymentStatus} onChange={setPaymentStatus} />
+          {isIn && paymentStatus === "done" && (
+            <Select size="sm" className="w-40 mt-2" value={paymentMode} onChange={(e) => setPaymentMode(e.target.value)}>
+              <option value="cash">Paid in Cash</option>
+              <option value="gpay">Paid via UPI/GPay</option>
+            </Select>
+          )}
         </div>
         {hasItems && (
           <div>
