@@ -106,7 +106,7 @@ function EntryRow({ entry }) {
         </div>
         {entry.paymentStatus === "done" && entry.paidAmount != null && entry.paidAmount < entry.amount && (
           <p className="text-[11px] text-warmgray-400 mt-1">
-            ₹{formatINR(entry.paidAmount)} settled here, rest already paid via Khata
+            ₹{formatINR(entry.paidAmount)} paid here, rest already settled in Khata
           </p>
         )}
         {paymentError && <p className="text-xs font-semibold text-rust-600 dark:text-rust-400 mt-1">{paymentError}</p>}
