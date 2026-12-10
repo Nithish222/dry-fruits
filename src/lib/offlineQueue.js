@@ -48,3 +48,21 @@ export function queueTransaction(payload, localId) {
 export function removePendingTransaction(localId) {
   savePendingTransactions(getPendingTransactions().filter((entry) => entry.localId !== localId));
 }
+
+// A queued sale Firestore rejected for a reason retrying won't fix (out of
+// stock, or the cashier who rang it up was deactivated - see
+// firestore.rules). Kept in the queue, never dropped, but skipped by the
+// automatic flush until someone retries it from the Register.
+export function markPendingTransactionFailed(localId, reason) {
+  savePendingTransactions(
+    getPendingTransactions().map((entry) =>
+      entry.localId === localId ? { ...entry, failedReason: reason, failedAt: new Date().toISOString() } : entry
+    )
+  );
+}
+
+export function clearPendingTransactionFailures() {
+  savePendingTransactions(
+    getPendingTransactions().map(({ failedReason, failedAt, ...entry }) => entry)
+  );
+}

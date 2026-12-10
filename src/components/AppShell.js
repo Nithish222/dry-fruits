@@ -1,17 +1,31 @@
 "use client";
 
+import { useEffect } from "react";
 import { useAuth } from "@/components/AuthProvider";
-import { usePathname } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import { signOut } from "firebase/auth";
 import { auth } from "@/lib/firebase";
+import { canAccessPath } from "@/lib/roles";
 import Sidebar from "@/components/Sidebar";
 
+const fullScreenMessage = "w-full h-screen flex items-center justify-center bg-cream-50 dark:bg-cream-950 text-ink-900 dark:text-ink-50";
+
 export default function AppShell({ children }) {
-  const { user, loading, hasAccess } = useAuth();
+  const { user, loading, hasAccess, role } = useAuth();
   const pathname = usePathname();
+  const router = useRouter();
+  const allowed = canAccessPath(role, pathname);
+
+  // Cashiers only get the Register and Sales History - anything else
+  // (typed URL, old bookmark) bounces back to the Register.
+  useEffect(() => {
+    if (!loading && user && hasAccess && pathname !== "/login" && !allowed) {
+      router.replace("/");
+    }
+  }, [loading, user, hasAccess, allowed, pathname, router]);
 
   if (loading) {
-    return <div className="w-full h-screen flex items-center justify-center bg-cream-50 dark:bg-cream-950 text-ink-900 dark:text-ink-50">Loading...</div>;
+    return <div className={fullScreenMessage}>Loading...</div>;
   }
 
   // Don't show the main layout shell on the login page
@@ -19,8 +33,8 @@ export default function AppShell({ children }) {
     return <>{children}</>;
   }
 
-  // Signed in, but not on the staff allowlist (no users/{uid} doc, or
-  // marked inactive) - Firestore would reject every read anyway.
+  // Signed in, but not on the staff allowlist (no users/{uid} doc, no
+  // role, or marked inactive) - Firestore would reject every read anyway.
   if (user && !hasAccess) {
     return (
       <div className="w-full h-screen flex items-center justify-center bg-cream-50 dark:bg-cream-950 px-4">
@@ -38,6 +52,11 @@ export default function AppShell({ children }) {
         </div>
       </div>
     );
+  }
+
+  // Waiting on the redirect above - render nothing owner-only meanwhile.
+  if (user && !allowed) {
+    return <div className={fullScreenMessage}>Loading...</div>;
   }
 
   // Show the main layout shell for all other authenticated pages

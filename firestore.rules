@@ -1,193 +1,228 @@
 rules_version = '2';
 
+// Role-based access (RBAC-Plan.md). Two roles, stored on users/{uid}:
+//   owner   - everything.
+//   cashier - the checkout path only: read the catalog/customers/accounts,
+//             and write exactly what one sale writes (src/app/page.js
+//             commitTransactionToFirestore). No returns, khata payments,
+//             purchases, stock entries, price edits or voucher cancels.
+// Being signed in is not enough: anyone could create an Auth account if
+// sign-up were ever re-enabled, so access needs a users/{uid} doc with a
+// known role that isn't marked active: false. users docs are only ever
+// written by the Admin SDK (/api/staff, or the Firebase console). Each
+// get() below is one billed read per request, cached across a transaction.
+
 service cloud.firestore {
   match /databases/{database}/documents {
 
-    // Access is granted by an allowlist, not by merely being signed in:
-    // anyone can create a Firebase Auth account against the public web API
-    // key if email/password sign-up is enabled, so request.auth != null
-    // alone would let a stranger read and rewrite everything. A user needs
-    // a users/{uid} doc (created by hand in the Firebase console - clients
-    // can never write one) that isn't marked active: false. Each get() is
-    // one billed read per request, cached across a transaction.
     function userDoc() {
       return /databases/$(database)/documents/users/$(request.auth.uid);
     }
+    function profile() {
+      return get(userDoc()).data;
+    }
     function isStaff() {
-      return request.auth != null && exists(userDoc()) && get(userDoc()).data.get('active', true) != false;
+      return request.auth != null
+        && exists(userDoc())
+        && profile().get('active', true) != false
+        && profile().get('role', '') in ['owner', 'cashier'];
+    }
+    function isOwner() {
+      return isStaff() && profile().role == 'owner';
+    }
+    function changedOnly(keys) {
+      return request.resource.data.diff(resource.data).affectedKeys().hasOnly(keys);
     }
 
-    // Staff allowlist - a user may read only their own doc (the app checks
-    // it at sign-in to show a "no access" screen). Managed only from the
-    // Firebase console / Admin SDK.
+    // Ties a cashier's write to a sale: the transactions/{saleId} doc must
+    // be created in this very commit (absent before, present after) and
+    // in the cashier's own name. Without this, each write would be judged
+    // on its own, and a cashier could raise a balance or take stock down
+    // from devtools with no sale on record. It doesn't prove the amounts
+    // are right (rules can't walk the items list) - it guarantees there's
+    // a sale, attributed to them, to audit.
+    function txPath(saleId) {
+      return /databases/$(database)/documents/transactions/$(saleId);
+    }
+    function isNewOwnSale(saleId) {
+      return saleId is string
+        && !exists(txPath(saleId))
+        && existsAfter(txPath(saleId))
+        && getAfter(txPath(saleId)).data.createdBy.uid == request.auth.uid;
+    }
+    // The sale's credit component (+1 paisa of rounding slack) - the most
+    // any one sale may add to a customer's balance.
+    function saleCreditLimit(saleId) {
+      return getAfter(txPath(saleId)).data.payment.get('creditAmount', 0) + 0.01;
+    }
+
+    // A user may read only their own doc (the app reads it at sign-in for
+    // the role); owners may list everyone. Never client-writable.
     match /users/{uid} {
-      allow get: if request.auth != null && request.auth.uid == uid;
-      allow list, write: if false;
+      allow get: if request.auth != null && (request.auth.uid == uid || isOwner());
+      allow list: if isOwner();
+      allow write: if false;
     }
 
-    // Products carry cost prices and margins, so they're staff-only too -
-    // nothing in the app reads them signed-out (the Python price-update
-    // script and Cloud Functions use the Admin SDK, which bypasses rules).
+    // Cashiers can only take stock *down* as part of a sale they're
+    // recording in the same commit, bumping salesCount by exactly one -
+    // never touch prices or cost.
+    // (cost_price_per_kg is still readable by staff: hidden from cashiers
+    // in the UI only, an accepted v1 risk.)
     match /products/{productId} {
-      allow read, write: if isStaff();
+      allow read: if isStaff();
+      allow create, delete: if isOwner();
+      allow update: if isOwner()
+        || (isStaff()
+          && changedOnly(['stock_kg', 'salesCount', 'lastSaleId'])
+          && request.resource.data.stock_kg < resource.data.stock_kg
+          && request.resource.data.stock_kg >= 0
+          && request.resource.data.get('salesCount', 0) == resource.data.get('salesCount', 0) + 1
+          && isNewOwnSale(request.resource.data.get('lastSaleId', null)));
     }
 
-    // Transactions should only be readable and writable by an authenticated user.
+    // Sales: any staff member can ring one up - a cashier only in their own
+    // name (createdBy is the audit trail); only the owner can alter or
+    // remove one.
     match /transactions/{transactionId} {
-      allow read, write: if isStaff();
+      allow read: if isStaff();
+      allow create: if isOwner()
+        || (isStaff() && request.resource.data.createdBy.uid == request.auth.uid);
+      allow update, delete: if isOwner();
     }
 
-    // Customer data should only be readable and writable by an authenticated user.
+    // A cashier's sale can create the customer or raise their balance by
+    // at most that sale's credit amount. Lowering a balance (payments,
+    // returns) or editing anything else is owner-only.
     match /customers/{customerId} {
-      allow read, write: if isStaff();
+      allow read: if isStaff();
+      allow create: if isOwner()
+        || (isStaff()
+          && isNewOwnSale(request.resource.data.get('lastSaleId', null))
+          && request.resource.data.balance >= 0
+          && request.resource.data.balance <= saleCreditLimit(request.resource.data.lastSaleId));
+      allow update: if isOwner()
+        || (isStaff()
+          && changedOnly(['balance', 'lastSaleId'])
+          && request.resource.data.balance > resource.data.get('balance', 0)
+          && isNewOwnSale(request.resource.data.get('lastSaleId', null))
+          && request.resource.data.balance - resource.data.get('balance', 0) <= saleCreditLimit(request.resource.data.lastSaleId));
+      allow delete: if isOwner();
     }
 
-    // Per-customer ledger entries (Tally/Khata Phase 1 - credit sales,
-    // recorded payments, opening balances). Rules don't inherit to
-    // subcollections, so this needs its own block even though it lives
-    // under customers/{customerId} - same access model as the parent doc.
+    // Per-customer ledger entries - create-only. Cashiers can only add the
+    // debit their own credit sale writes, for at most its credit amount.
     match /customers/{customerId}/entries/{entryId} {
-      allow read, write: if isStaff();
-    }
-
-    // Supplier data (Tally/Khata Phase 2 - payables). Same access model as
-    // customers, its receivables-side mirror.
-    match /suppliers/{supplierId} {
-      allow read, write: if isStaff();
-    }
-
-    // Per-supplier ledger entries (credit purchases, payments made, opening
-    // balances) - same shape and access model as customers/{id}/entries.
-    // Rules don't inherit to subcollections, so this needs its own block
-    // even though it lives under suppliers/{supplierId}.
-    match /suppliers/{supplierId}/entries/{entryId} {
-      allow read, write: if isStaff();
-    }
-
-    // Returns are an audit trail against a transaction - same access model
-    // as transactions themselves.
-    match /returns/{returnId} {
-      allow read, write: if isStaff();
-    }
-
-    // Per-transaction running total of already-returned quantity, used only
-    // to keep concurrent returns from over-refunding stock (see
-    // commitReturnToFirestore in src/app/transactions/page.js).
-    match /returnSummaries/{transactionId} {
-      allow read, write: if isStaff();
-    }
-
-    // Itemized supplier purchase receipts (Receive Stock feature) - the
-    // full per-item detail of a physical delivery, mirroring
-    // transactions/{id}'s role as the POS sale's detailed record (see
-    // receiveStockWithVoucher in src/lib/purchases.js). Same access model
-    // as everything else - no role infra exists to tighten this further.
-    match /purchases/{purchaseId} {
-      allow read, write: if isStaff();
-    }
-
-    // Itemized supplier returns (Debit Note feature) - the return-side
-    // mirror of purchases/{id} above, see returnStockToSupplierWithVoucher
-    // in src/lib/purchases.js. Same access model as everything else.
-    match /purchaseReturns/{purchaseReturnId} {
-      allow read, write: if isStaff();
-    }
-
-    // Payables/Receivables "Stock Entry" (Tally page's Stock Entries tab) -
-    // a payment/stock status pair that can each flip from pending to done
-    // after creation, see src/lib/stockEntries.js. Same access model as
-    // purchases/purchaseReturns - no role infra exists to tighten this
-    // further yet.
-    match /stockEntries/{entryId} {
-      allow read, write: if isStaff();
-    }
-
-    // Chart of Accounts (Tally Phase 4 - double-entry engine, additive to
-    // the Khata system above, see src/lib/accounting.js). Groups and
-    // Ledgers share one flat collection. Structural fields become
-    // immutable after creation (Phase 5) - only currentBalance, isActive,
-    // and name (rename) may ever change post-creation; category,
-    // normalBalance, isGroup, parentGroupId, openingBalance,
-    // openingBalanceDate, createdBy, createdAt are write-once. Never
-    // hard-deletable - soft-disable via isActive instead.
-    match /accounts/{accountId} {
       allow read: if isStaff();
-      allow create: if isStaff();
-      allow update: if isStaff()
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['currentBalance', 'isActive', 'name']);
-      allow delete: if false;
-    }
-
-    // Per-account ledger entries written by postVoucher/cancelVoucher, one
-    // doc per voucher line - same shape and access model as
-    // customers/{id}/entries and suppliers/{id}/entries. Rules don't
-    // inherit to subcollections, so this needs its own block. Create-only:
-    // nothing in accounting.js ever updates or deletes an entry doc once
-    // written, so that's enforced here too (Phase 5).
-    match /accounts/{accountId}/entries/{entryId} {
-      allow read: if isStaff();
-      allow create: if isStaff();
+      allow create: if isOwner()
+        || (isStaff()
+          && request.resource.data.type == 'debit'
+          && request.resource.data.amount > 0
+          && isNewOwnSale(request.resource.data.get('sourceTxnId', null))
+          && request.resource.data.amount <= saleCreditLimit(request.resource.data.sourceTxnId));
       allow update, delete: if false;
     }
 
-    // Vouchers (Receipt/Payment/Journal/Contra/Sales/Purchase) - the accounting engine's
-    // source-of-truth entries. Phase 5: the mutation contract
-    // accounting.js already followed by convention is now enforced here.
-    // A voucher can only ever be created active, or transition
-    // active -> cancelled via exactly the {status, cancelledAt,
-    // cancelledBy, reversalVoucherId} field set postVoucher/cancelVoucher
-    // already use - never deleted, never edited any other way. Note: rules
-    // can't iterate `lines` to validate sum(dr) === sum(cr) server-side (no
-    // loop/reduce support) - that invariant still relies on postVoucher's
-    // client-side validation before any write; this only guards the
-    // create/update/delete *shape*, not the accounting arithmetic itself.
-    match /vouchers/{voucherId} {
+    // Payables side - owner-only.
+    match /suppliers/{supplierId} {
+      allow read, write: if isOwner();
+    }
+    match /suppliers/{supplierId}/entries/{entryId} {
+      allow read, create: if isOwner();
+      allow update, delete: if false;
+    }
+
+    // Returns are owner-only to process. Staff can read them, since Sales
+    // History nets today's revenue against returns and marks returned sales.
+    match /returns/{returnId} {
       allow read: if isStaff();
-      allow create: if isStaff()
+      allow write: if isOwner();
+    }
+
+    // Running per-sale returned quantity (see commitReturnToFirestore).
+    match /returnSummaries/{transactionId} {
+      allow read, write: if isOwner();
+    }
+
+    // Itemized supplier receipts and returns, and payables/receivables
+    // stock entries - owner-only.
+    match /purchases/{purchaseId} {
+      allow read, write: if isOwner();
+    }
+    match /purchaseReturns/{purchaseReturnId} {
+      allow read, write: if isOwner();
+    }
+    match /stockEntries/{entryId} {
+      allow read, write: if isOwner();
+    }
+
+    // Chart of Accounts. Structural fields are write-once; only
+    // currentBalance, isActive and name ever change, and never deleted.
+    // Staff can read (checkout resolves its system ledgers by name);
+    // cashiers can only move currentBalance, as posting a sale does.
+    match /accounts/{accountId} {
+      allow read: if isStaff();
+      allow create: if isOwner();
+      allow update: if (isOwner() && changedOnly(['currentBalance', 'isActive', 'name']))
+        || (isStaff() && changedOnly(['currentBalance']));
+      allow delete: if false;
+    }
+
+    // Per-account ledger lines written by a voucher post - create-only.
+    // Cashiers only ever post sales vouchers.
+    match /accounts/{accountId}/entries/{entryId} {
+      allow read: if isOwner();
+      allow create: if isOwner() || (isStaff() && request.resource.data.voucherType == 'sales');
+      allow update, delete: if false;
+    }
+
+    // Vouchers - created active, cancelled only via the exact
+    // {status, cancelledAt, cancelledBy, reversalVoucherId} update, never
+    // deleted or otherwise edited. Rules can't sum `lines` to check
+    // dr == cr - that still relies on validateLines() client-side (an
+    // accepted risk for cashier-posted sales; the audit_logs Cloud
+    // Function records every voucher write). A cashier may only create a
+    // system sales voucher in their own name. Only hand-entered (manual)
+    // vouchers may be cancelled, and only by the owner - every other
+    // voucher has a khata balance, stock and source record that cancelling
+    // it alone would leave out of step.
+    match /vouchers/{voucherId} {
+      allow read: if isOwner();
+      allow create: if (isOwner()
+          || (isStaff()
+            && request.resource.data.voucherType == 'sales'
+            && request.resource.data.get('source', null) == 'system'
+            && request.resource.data.createdBy.uid == request.auth.uid))
         && request.resource.data.status == 'active'
         && request.resource.data.cancelledAt == null
         && request.resource.data.reversalVoucherId == null
         && request.resource.data.lines is list
         && request.resource.data.lines.size() >= 2;
-      allow update: if isStaff()
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'cancelledAt', 'cancelledBy', 'reversalVoucherId'])
+      allow update: if isOwner()
+        && changedOnly(['status', 'cancelledAt', 'cancelledBy', 'reversalVoucherId'])
         && resource.data.status == 'active'
         && request.resource.data.status == 'cancelled'
-        // Only hand-entered (VoucherForm) vouchers may be cancelled - a
-        // voucher posted by a sale/return/Khata action/purchase/stock entry
-        // has a customer/supplier balance, stock and source record that
-        // cancelling the voucher alone would leave out of step (see
-        // isVoucherCancellable in src/lib/accounting.js).
         && resource.data.get('source', null) == 'manual';
       allow delete: if false;
     }
 
-    // Per-type, per-financial-year sequence counters backing voucherNumber
-    // generation (see getFinancialYearLabel in src/lib/accounting.js).
-    // Phase 5: seq may only increase (monotonic), never deleted - a gap or
-    // rewind would be evidence of an out-of-band write.
+    // Per-type, per-financial-year voucher number counters. seq only ever
+    // increases. Cashiers only touch the sales series.
     match /counters/{counterId} {
-      allow read: if isStaff();
-      allow create: if isStaff();
-      allow update: if isStaff() && request.resource.data.seq > resource.data.seq;
+      allow read, create: if isOwner() || (isStaff() && counterId.matches('sales_.*'));
+      allow update: if (isOwner() || (isStaff() && counterId.matches('sales_.*')))
+        && request.resource.data.seq > resource.data.seq;
       allow delete: if false;
     }
 
-    // Monthly P&L rollup buckets (Tally Phase 5, see functions/index.js's
-    // onVoucherWritten). Written only by that Cloud Function via the Admin
-    // SDK, which bypasses these rules entirely - clients never write here,
-    // so a buggy or malicious client can't falsify the P&L.
+    // Written only by the onVoucherWritten Cloud Function (Admin SDK,
+    // bypasses rules) - read-only to the owner, never client-writable.
     match /monthly_ledger_balances/{bucketId} {
-      allow read: if isStaff();
+      allow read: if isOwner();
       allow write: if false;
     }
-
-    // Immutable audit trail (Tally Phase 5, see functions/index.js's
-    // onVoucherWritten) - one entry per voucher write, create or status
-    // change. Written only by the Cloud Function via the Admin SDK;
-    // clients can read for review but never write, update, or delete.
     match /audit_logs/{logId} {
-      allow read: if isStaff();
+      allow read: if isOwner();
       allow write: if false;
     }
   }

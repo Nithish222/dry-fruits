@@ -13,7 +13,7 @@ import LedgerStatement from "@/components/LedgerStatement";
 const HISTORY_DISPLAY_LIMIT = 20;
 
 export default function CustomerLookupModal({ isOpen, onClose, onBillCustomer, initialCustomer }) {
-  const { user } = useAuth();
+  const { user, isOwner } = useAuth();
   const [searchQuery, setSearchQuery] = useState("");
   const [allCustomers, setAllCustomers] = useState([]);
   const [loadingCustomers, setLoadingCustomers] = useState(false);
@@ -300,6 +300,8 @@ export default function CustomerLookupModal({ isOpen, onClose, onBillCustomer, i
               </span>
             </div>
 
+            {/* Owner-only: receipt/journal vouchers are blocked for cashiers in firestore.rules. */}
+            {isOwner && (
             <div className="grid grid-cols-2 gap-2 mb-4 print:hidden">
               <button
                 onClick={() => openForm("payment")}
@@ -314,8 +316,9 @@ export default function CustomerLookupModal({ isOpen, onClose, onBillCustomer, i
                 Opening Balance
               </button>
             </div>
+            )}
 
-            {activeForm && (
+            {isOwner && activeForm && (
               <div className="mb-4 p-4 rounded-xl border border-warmgray-200 dark:border-warmgray-700 bg-warmgray-50 dark:bg-warmgray-800/50 space-y-3 print:hidden">
                 <p className="text-xs font-bold uppercase text-ink-900 dark:text-ink-50">
                   {activeForm === "payment" ? "Record Payment Received" : "Set Opening Balance"}

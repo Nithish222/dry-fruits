@@ -7,28 +7,54 @@ import { auth, db } from '@/lib/firebase';
 import { usePathname, useRouter } from 'next/navigation';
 
 const AuthContext = createContext();
+const ROLES = ['owner', 'cashier'];
+// Last known role per uid, so a till that reloads while offline (and has
+// nothing cached) keeps the role it had instead of being locked out or,
+// worse, guessing. Firestore rules still enforce the real role once online.
+const ROLE_CACHE_KEY = 'pos_role_cache';
 
-// Firestore rules only let a signed-in user in if they have a users/{uid}
-// doc not marked active: false (see firestore.rules). Mirrors that check
-// so an account without one gets a clear "no access" screen instead of a
-// page full of permission errors. "granted" | "denied" | null (checking).
-async function checkAccess(uid) {
+function readCachedRole(uid) {
+  try {
+    return JSON.parse(localStorage.getItem(ROLE_CACHE_KEY) || '{}')[uid] || null;
+  } catch {
+    return null;
+  }
+}
+
+function writeCachedRole(uid, role) {
+  try {
+    const cache = JSON.parse(localStorage.getItem(ROLE_CACHE_KEY) || '{}');
+    if (role) cache[uid] = role;
+    else delete cache[uid];
+    localStorage.setItem(ROLE_CACHE_KEY, JSON.stringify(cache));
+  } catch {
+    // Storage blocked - just no offline fallback.
+  }
+}
+
+// Firestore rules only let a signed-in user in if their users/{uid} doc
+// exists, isn't marked active: false, and carries a known role (see
+// firestore.rules). Mirrors that check so the app can show the right
+// pages, or a clear "no access" screen instead of permission errors.
+// Resolves to { role, name } with role "owner" | "cashier" | null (no access).
+async function loadProfile(uid) {
   try {
     const snap = await getDoc(doc(db, 'users', uid));
-    return snap.exists() && snap.data().active !== false ? 'granted' : 'denied';
+    const data = snap.exists() ? snap.data() : null;
+    const role = data && data.active !== false && ROLES.includes(data.role) ? data.role : null;
+    writeCachedRole(uid, role);
+    return { role, name: data?.name || null };
   } catch (error) {
-    if (error?.code === 'permission-denied') return 'denied';
-    // Offline with nothing cached - don't lock the till out; the rules
-    // still enforce access on every read/write once back online.
+    if (error?.code === 'permission-denied') return { role: null, name: null };
     console.error('Could not verify access: ', error);
-    return 'granted';
+    return { role: readCachedRole(uid), name: null };
   }
 }
 
 export function AuthProvider({ children }) {
   const [user, setUser] = useState(null);
   const [authLoading, setAuthLoading] = useState(true);
-  const [access, setAccess] = useState({ uid: null, status: null });
+  const [profile, setProfile] = useState({ uid: null, role: null, name: null, loaded: false });
   const router = useRouter();
   const pathname = usePathname();
 
@@ -48,19 +74,29 @@ export function AuthProvider({ children }) {
   useEffect(() => {
     if (!uid) return;
     let cancelled = false;
-    checkAccess(uid).then((status) => {
-      if (!cancelled) setAccess({ uid, status });
+    loadProfile(uid).then(({ role, name }) => {
+      if (!cancelled) setProfile({ uid, role, name, loaded: true });
     });
     return () => {
       cancelled = true;
     };
   }, [uid]);
 
-  const accessStatus = uid && access.uid === uid ? access.status : null;
-  const loading = authLoading || (!!uid && accessStatus === null);
-  const hasAccess = !!uid && accessStatus === 'granted';
+  const current = uid && profile.uid === uid ? profile : null;
+  // Held true until the role is known, so owner-only pages never flash for
+  // a cashier before the route guard kicks in.
+  const loading = authLoading || (!!uid && !current?.loaded);
+  const role = current?.role || null;
 
-  return <AuthContext.Provider value={{ user, loading, hasAccess }}>{children}</AuthContext.Provider>;
+  const value = {
+    user,
+    loading,
+    role,
+    staffName: current?.name || null,
+    hasAccess: !!role,
+    isOwner: role === 'owner',
+  };
+  return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }
 
 export const useAuth = () => useContext(AuthContext);

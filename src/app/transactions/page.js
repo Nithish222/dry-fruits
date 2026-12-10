@@ -220,7 +220,11 @@ function getReturnStatus(tx, returnInfo) {
 const HISTORY_WINDOWS_DAYS = [30, 90, 365, null];
 
 export default function TransactionsPage() {
-  const { user } = useAuth();
+  const { user, isOwner } = useAuth();
+  // Cashiers see sales and revenue, but not cost/profit, and can't refund
+  // (returns are owner-only in firestore.rules too).
+  const showProfit = isOwner;
+  const canReturn = isOwner;
   const [transactions, setTransactions] = useState([]);
   const [returns, setReturns] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -374,7 +378,7 @@ export default function TransactionsPage() {
         }
       />
 
-      <div className="mb-4 flex-shrink-0 grid grid-cols-1 sm:grid-cols-3 gap-px rounded-xl bg-warmgray-200 dark:bg-warmgray-700 overflow-hidden">
+      <div className={`mb-4 flex-shrink-0 grid grid-cols-1 ${showProfit ? "sm:grid-cols-3" : "sm:grid-cols-2"} gap-px rounded-xl bg-warmgray-200 dark:bg-warmgray-700 overflow-hidden`}>
         <div className="bg-warmgray-50 dark:bg-warmgray-800/50 px-5 py-5">
           <p className="text-xs font-bold uppercase tracking-wide text-warmgray-500 dark:text-warmgray-400">Today&apos;s Revenue</p>
           {loading ? (
@@ -391,6 +395,7 @@ export default function TransactionsPage() {
             <p className="text-2xl font-black text-ink-900 dark:text-ink-50 mt-1.5">{todayStats.count}</p>
           )}
         </div>
+        {showProfit && (
         <div className="bg-warmgray-50 dark:bg-warmgray-800/50 px-5 py-5">
           <p className="text-xs font-bold uppercase tracking-wide text-warmgray-500 dark:text-warmgray-400">Today&apos;s Profit</p>
           {loading ? (
@@ -404,6 +409,7 @@ export default function TransactionsPage() {
             </p>
           )}
         </div>
+        )}
       </div>
 
       <div className="mb-4 flex-shrink-0">
@@ -426,9 +432,9 @@ export default function TransactionsPage() {
               <Th>Total Items</Th>
               <Th>Price Mode</Th>
               <Th align="right">Total Amount</Th>
-              <Th align="right">Profit/Loss</Th>
+              {showProfit && <Th align="right">Profit/Loss</Th>}
               <Th>Status</Th>
-              <Th align="right">Actions</Th>
+              {canReturn && <Th align="right">Actions</Th>}
             </THead>
             <tbody>
               {loading ? (
@@ -439,14 +445,14 @@ export default function TransactionsPage() {
                     <Td><Skeleton className="h-4 w-10" /></Td>
                     <Td><Skeleton className="h-5 w-16 rounded-full" /></Td>
                     <Td align="right"><Skeleton className="h-4 w-16 ml-auto" /></Td>
-                    <Td align="right"><Skeleton className="h-4 w-16 ml-auto" /></Td>
+                    {showProfit && <Td align="right"><Skeleton className="h-4 w-16 ml-auto" /></Td>}
                     <Td><Skeleton className="h-5 w-20 rounded-full" /></Td>
-                    <Td align="right"><Skeleton className="h-8 w-20 ml-auto rounded-lg" /></Td>
+                    {canReturn && <Td align="right"><Skeleton className="h-8 w-20 ml-auto rounded-lg" /></Td>}
                   </Tr>
                 ))
               ) : filteredTransactions.length === 0 ? (
                 <tr>
-                  <td colSpan="8" className="text-left px-6 py-10 text-warmgray-500 dark:text-warmgray-400">
+                  <td colSpan={6 + (showProfit ? 1 : 0) + (canReturn ? 1 : 0)} className="text-left px-6 py-10 text-warmgray-500 dark:text-warmgray-400">
                     {searchQuery ? "No matching transactions found." : "No transactions found."}
                   </td>
                 </tr>
@@ -488,6 +494,7 @@ export default function TransactionsPage() {
                       <Td align="right" className="font-bold text-ink-900 dark:text-ink-50">
                         ₹{formatINR(tx.grandTotal)}
                       </Td>
+                      {showProfit && (
                       <Td
                         align="right"
                         className={`font-bold ${isLoss ? "text-rust-600 dark:text-rust-400" : "text-sage-600 dark:text-sage-400"}`}
@@ -496,6 +503,7 @@ export default function TransactionsPage() {
                         {isLoss ? "−" : "+"}₹{formatINR(Math.abs(txProfit))}
                         {txMissingCost > 0 && "*"}
                       </Td>
+                      )}
                       <Td>
                         {returnStatus === "full" && (
                           <Badge variant="danger" size="sm">Fully Returned</Badge>
@@ -504,6 +512,7 @@ export default function TransactionsPage() {
                           <Badge variant="warning" size="sm">Partially Returned</Badge>
                         )}
                       </Td>
+                      {canReturn && (
                       <Td align="right">
                         <Button
                           variant="secondary"
@@ -515,6 +524,7 @@ export default function TransactionsPage() {
                           Return
                         </Button>
                       </Td>
+                      )}
                     </Tr>
                   );
                 })
@@ -560,6 +570,7 @@ export default function TransactionsPage() {
                       )}
                       <div className="text-right flex-shrink-0">
                         <p className="font-bold text-ink-900 dark:text-ink-50">₹{formatINR(tx.grandTotal)}</p>
+                        {showProfit && (
                         <p
                           className={`text-xs font-semibold ${isLoss ? "text-rust-600 dark:text-rust-400" : "text-sage-600 dark:text-sage-400"}`}
                           title={txMissingCost > 0 ? `${txMissingCost} item${txMissingCost === 1 ? "" : "s"} missing a cost price at sale time - this figure may be overstated` : undefined}
@@ -567,6 +578,7 @@ export default function TransactionsPage() {
                           {isLoss ? "−" : "+"}₹{formatINR(Math.abs(txProfit))}
                           {txMissingCost > 0 && "*"}
                         </p>
+                        )}
                       </div>
                     </div>
 
@@ -581,6 +593,7 @@ export default function TransactionsPage() {
                       {returnStatus === "partial" && <Badge variant="warning" size="sm">Partially Returned</Badge>}
                     </div>
 
+                    {canReturn && (
                     <Button
                       variant="secondary"
                       size="sm"
@@ -591,6 +604,7 @@ export default function TransactionsPage() {
                       <RotateCcw className="w-3.5 h-3.5" />
                       Return
                     </Button>
+                    )}
                   </div>
                 );
               })}

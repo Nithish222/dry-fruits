@@ -6,7 +6,8 @@ import { useTheme } from "@/components/ThemeProvider";
 import { useAuth } from "@/components/AuthProvider";
 import { auth } from "@/lib/firebase";
 import { signOut } from "firebase/auth";
-import { ShoppingCart, Tag, Receipt, Sun, Moon, LogOut, LayoutDashboard, Wallet, BookOpen, PackageCheck, History } from "@/components/ui/icons";
+import { ShoppingCart, Tag, Receipt, Sun, Moon, LogOut, LayoutDashboard, Wallet, BookOpen, PackageCheck, History, Users } from "@/components/ui/icons";
+import { canAccessPath } from "@/lib/roles";
 import CashewIcon from "@/components/ui/CashewIcon";
 
 const NAV_ITEMS = [
@@ -18,7 +19,10 @@ const NAV_ITEMS = [
   { name: "Purchase History", path: "/purchases", icon: History },
   { name: "Tally", path: "/tally", icon: Wallet },
   { name: "Accounting", path: "/accounts", icon: BookOpen },
+  { name: "Staff", path: "/staff", icon: Users },
 ];
+
+const ROLE_LABELS = { owner: "Owner", cashier: "Cashier" };
 
 // Hamburger bars morph into an X in place, rather than swapping icons
 // outright, so the toggle reads as one continuous action instead of a hard
@@ -88,7 +92,9 @@ function IconSlot({ children, className = "" }) {
 export default function Sidebar() {
   const [isExpanded, setIsExpanded] = useState(false);
   const [isMobileOpen, setIsMobileOpen] = useState(false);
-  const { user } = useAuth();
+  const { user, role, staffName } = useAuth();
+  // Only the pages this role can open (src/lib/roles.js).
+  const navItems = NAV_ITEMS.filter((item) => canAccessPath(role, item.path));
   const { darkMode, toggleTheme } = useTheme();
   const pathname = usePathname();
 
@@ -170,7 +176,7 @@ export default function Sidebar() {
           animates, so collapsing never snaps an icon sideways mid-transition
           the way toggling justify-content instantly would. */}
       <nav className="flex-1 mt-6 space-y-1.5 px-3">
-        {NAV_ITEMS.map((item) => {
+        {navItems.map((item) => {
           const isActive = pathname === item.path;
           const Icon = item.icon;
           return (
@@ -236,7 +242,7 @@ export default function Sidebar() {
         <div className="flex items-center gap-3">
           <div className="relative flex-shrink-0">
             <div className="w-10 h-10 rounded-full bg-clay-50 dark:bg-clay-950/40 flex items-center justify-center text-clay-800 dark:text-clay-300 font-bold border border-clay-200 dark:border-clay-800 uppercase">
-              {user?.email?.[0] || "U"}
+              {(staffName || user?.email || "U")[0].toUpperCase()}
             </div>
             <span className="absolute -bottom-0.5 -right-0.5 w-3 h-3 rounded-full bg-sage-500 border-2 border-white dark:border-warmgray-900 animate-pulse" />
           </div>
@@ -245,8 +251,8 @@ export default function Sidebar() {
               showLabels ? "max-w-[160px] opacity-100" : "max-w-0 opacity-0"
             }`}
           >
-            <p className="text-sm font-bold text-ink-900 dark:text-ink-50 whitespace-nowrap truncate">{user?.email || "User"}</p>
-            <p className="text-xs text-warmgray-500 dark:text-warmgray-400 whitespace-nowrap">Admin</p>
+            <p className="text-sm font-bold text-ink-900 dark:text-ink-50 whitespace-nowrap truncate">{staffName || user?.email || "User"}</p>
+            <p className="text-xs text-warmgray-500 dark:text-warmgray-400 whitespace-nowrap">{ROLE_LABELS[role] || ""}</p>
           </div>
         </div>
 

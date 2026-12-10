@@ -7,7 +7,7 @@ import ReceiptModal from "@/components/ReceiptModal";
 import PaymentModal from "@/components/PaymentModal";
 import CustomerLookupModal from "@/components/CustomerLookupModal";
 import { formatINR, roundKg, roundRs, LOW_STOCK_THRESHOLD_KG, CREDIT_LIMIT_WARNING_THRESHOLD, toShopDateString, normalizePhoneNumber, isValidPhoneNumber } from "@/lib/format";
-import { getPendingTransactions, isOfflineError, queueTransaction, removePendingTransaction } from "@/lib/offlineQueue";
+import { getPendingTransactions, isOfflineError, queueTransaction, removePendingTransaction, markPendingTransactionFailed, clearPendingTransactionFailures } from "@/lib/offlineQueue";
 import { readVoucherPostContext, writeVoucherPost } from "@/lib/accounting";
 import { buildSalesVoucherLines } from "@/lib/khataVouchers";
 import { getSystemAccounts } from "@/lib/systemAccounts";
@@ -130,16 +130,21 @@ async function commitTransactionToFirestore(payload, fallbackId) {
     const voucherLines = buildSalesVoucherLines({ payment: payload.payment, grandTotal: payload.grandTotal, cogsAmount, systemAccounts });
     const voucherContext = await readVoucherPostContext(transaction, { lines: voucherLines, voucherType: "sales", date: voucherDate });
 
+    // lastSaleId (here and on each product below) names the sale this
+    // write belongs to - firestore.rules only lets a cashier create a
+    // customer, raise a balance or take stock down when that sale is being
+    // created in this same commit, by them.
     if (!customerDoc.exists()) {
       transaction.set(customerRef, {
         name: payload.customer.name,
         phoneNumber: payload.customer.phoneNumber,
         createdAt: serverTimestamp(),
         balance: creditAmount,
+        lastSaleId: transactionRef.id,
       });
     } else if (creditAmount > 0) {
       const currentBalance = customerDoc.data().balance || 0;
-      transaction.update(customerRef, { balance: roundRs(currentBalance + creditAmount) });
+      transaction.update(customerRef, { balance: roundRs(currentBalance + creditAmount), lastSaleId: transactionRef.id });
     }
 
     if (creditAmount > 0) {
@@ -167,6 +172,8 @@ async function commitTransactionToFirestore(payload, fallbackId) {
       })),
       priceType: payload.priceType,
       grandTotal: payload.grandTotal,
+      // Who rang it up - an audit trail now that cashiers have their own logins.
+      createdBy: payload.createdBy || null,
       // Preserve the moment the sale actually happened rather than when it synced.
       createdAt: payload.createdAt ? new Date(payload.createdAt) : serverTimestamp(),
       payment: payload.payment,
@@ -178,7 +185,7 @@ async function commitTransactionToFirestore(payload, fallbackId) {
     });
 
     for (const update of productUpdates) {
-      transaction.update(update.ref, { stock_kg: update.newStock, salesCount: update.salesCount });
+      transaction.update(update.ref, { stock_kg: update.newStock, salesCount: update.salesCount, lastSaleId: transactionRef.id });
     }
 
     writeVoucherPost(transaction, {
@@ -217,9 +224,10 @@ async function backfillProductSalesCounts(products) {
 }
 
 const FLUSH_LOCK_NAME = "pos-offline-queue-flush";
+const RETRY_SYNC_EVENT = "pos-retry-failed-syncs";
 
 export default function Home() {
-  const { user } = useAuth();
+  const { user, isOwner } = useAuth();
   const [products, setProducts] = useState([]);
   const [loading, setLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState("");
@@ -249,6 +257,7 @@ export default function Home() {
 
   const [isOnline, setIsOnline] = useState(() => (typeof navigator === "undefined" ? true : navigator.onLine));
   const [pendingCount, setPendingCount] = useState(() => getPendingTransactions().length);
+  const [failedSyncs, setFailedSyncs] = useState(() => getPendingTransactions().filter((e) => e.failedReason));
   const [syncing, setSyncing] = useState(false);
 
   // New states for customer details
@@ -288,11 +297,13 @@ export default function Home() {
   // to date by checkout itself. Only a catalog that predates the field
   // needs the one-time backfill, which reads past transactions once.
   useEffect(() => {
-    if (loading || salesCountBackfillStarted.current) return;
+    // Owner-only: it rewrites every product's salesCount, which the rules
+    // don't allow a cashier to do (they may only bump it by one at checkout).
+    if (!isOwner || loading || salesCountBackfillStarted.current) return;
     if (!products.some((p) => p.salesCount == null)) return;
     salesCountBackfillStarted.current = true;
     backfillProductSalesCounts(products).catch((error) => console.error("Error backfilling product sales counts: ", error));
-  }, [loading, products]);
+  }, [isOwner, loading, products]);
 
   // Non-blocking - warms systemAccounts.js's cache so the first checkout of
   // the day doesn't pay the extra round-trip, and so a missing/renamed
@@ -318,14 +329,26 @@ export default function Home() {
 
     async function flushEntries() {
       for (const entry of getPendingTransactions()) {
+        if (entry.failedReason) continue; // waits for a manual retry
         try {
           await commitTransactionToFirestore(entry.payload, entry.localId);
           removePendingTransaction(entry.localId);
         } catch (error) {
           if (isOfflineError(error)) break;
-          // A real failure (e.g. stock no longer available) - leave it queued
-          // for manual follow-up rather than silently dropping the sale.
+          // A real failure (e.g. stock no longer available, or permission
+          // denied because the cashier who rang it up was deactivated) -
+          // keep it queued, but flag it instead of retrying it forever.
           console.error(`Failed to sync queued transaction ${entry.localId}: `, error);
+          // Only flag failures a retry can't fix: rejected by the rules, or
+          // the sale's own validation (out of stock, product gone - plain
+          // Errors with no Firestore code). Transient Firestore errors
+          // (deadline-exceeded, aborted, internal...) stay queued for the
+          // next automatic flush.
+          if (error?.code === "permission-denied") {
+            markPendingTransactionFailed(entry.localId, "Not allowed - the account that made this sale may have been deactivated, or a different account is signed in.");
+          } else if (!error?.code) {
+            markPendingTransactionFailed(entry.localId, error?.message || "Unknown error");
+          }
         }
       }
     }
@@ -347,6 +370,7 @@ export default function Home() {
         flushingRef.current = false;
         if (!cancelled) {
           setPendingCount(getPendingTransactions().length);
+          setFailedSyncs(getPendingTransactions().filter((e) => e.failedReason));
           setSyncing(false);
         }
       }
@@ -360,14 +384,22 @@ export default function Home() {
       setIsOnline(false);
     }
 
+    // The Register's "Retry" button for failed syncs.
+    function handleRetryRequest() {
+      clearPendingTransactionFailures();
+      flushQueue();
+    }
+
     window.addEventListener("online", handleOnline);
     window.addEventListener("offline", handleOffline);
+    window.addEventListener(RETRY_SYNC_EVENT, handleRetryRequest);
     if (navigator.onLine) flushQueue();
 
     return () => {
       cancelled = true;
       window.removeEventListener("online", handleOnline);
       window.removeEventListener("offline", handleOffline);
+      window.removeEventListener(RETRY_SYNC_EVENT, handleRetryRequest);
     };
   }, []);
 
@@ -832,10 +864,28 @@ export default function Home() {
         subtitle="Select items from catalog and calculate customer bills"
         actions={
           <>
-            {pendingCount > 0 && (
+            {pendingCount > failedSyncs.length && (
               <Badge variant="warning" dot pulse={!syncing}>
-                {syncing ? "Syncing..." : `${pendingCount} pending sync`}
+                {syncing ? "Syncing..." : `${pendingCount - failedSyncs.length} pending sync`}
               </Badge>
+            )}
+            {failedSyncs.length > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  const details = failedSyncs
+                    .map((e) => `• ${e.payload?.customer?.name || "Sale"} ₹${formatINR(e.payload?.grandTotal)}: ${e.failedReason}`)
+                    .join("\n");
+                  if (window.confirm(`${failedSyncs.length} offline sale(s) couldn't be saved:\n\n${details}\n\nRetry now?`)) {
+                    window.dispatchEvent(new Event(RETRY_SYNC_EVENT));
+                  }
+                }}
+                title="Offline sales Firestore rejected - click for details"
+              >
+                <Badge variant="danger" dot>
+                  {failedSyncs.length} failed to sync
+                </Badge>
+              </button>
             )}
             <Badge variant={isOnline ? "success" : "neutral"} dot pulse={isOnline}>
               {isOnline ? "System Online" : "Offline"}

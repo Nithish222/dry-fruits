@@ -1,31 +1,10 @@
 import { NextResponse } from "next/server";
-import { getApps, initializeApp, cert } from "firebase-admin/app";
 import { getFirestore, Timestamp } from "firebase-admin/firestore";
-import { getAuth } from "firebase-admin/auth";
+import { getAdminApp, authorizeRequest } from "@/lib/firebaseAdmin";
 import { toShopDateString, shopDayStart, normalizePhoneNumber } from "@/lib/format";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
-
-// This app is deployed on Vercel, not a GCP-hosted runtime, so bare
-// initializeApp() (Application Default Credentials) has no metadata server
-// to resolve against and fails in production. Uses the same service
-// account already provisioned as GOOGLE_CLOUD_PROJECT_ID/
-// GOOGLE_CLOUD_CLIENT_EMAIL/GOOGLE_CLOUD_PRIVATE_KEY in both Preview and
-// Production on Vercel (confirmed via `vercel env ls`) - provisioned
-// already, just never wired to any code until now. Private keys stored in
-// env vars typically have their newlines escaped as literal "\n"
-// sequences, hence the .replace() below.
-function getAdminApp() {
-  if (getApps().length) return getApps()[0];
-  return initializeApp({
-    credential: cert({
-      projectId: process.env.GOOGLE_CLOUD_PROJECT_ID,
-      clientEmail: process.env.GOOGLE_CLOUD_CLIENT_EMAIL,
-      privateKey: (process.env.GOOGLE_CLOUD_PRIVATE_KEY || "").replace(/\\n/g, "\n"),
-    }),
-  });
-}
 
 function escapeXml(value) {
   return String(value ?? "")
@@ -234,33 +213,11 @@ function round2(value) {
 }
 
 export async function GET(request) {
-  const authHeader = request.headers.get("authorization") || "";
-  const idToken = authHeader.replace(/^Bearer\s+/i, "");
-  if (!idToken) {
-    return NextResponse.json({ error: "Unauthorized." }, { status: 401 });
-  }
-
+  // Owner-only: the export is the full sales/refund ledger, with customer
+  // names and phone numbers.
+  const access = await authorizeRequest(request, { roles: ["owner"] });
+  if (access.error) return access.error;
   const adminApp = getAdminApp();
-
-  let decoded;
-  try {
-    decoded = await getAuth(adminApp).verifyIdToken(idToken);
-  } catch (error) {
-    console.error("Tally export - invalid token: ", error);
-    return NextResponse.json({ error: "Unauthorized." }, { status: 401 });
-  }
-
-  // Same staff allowlist firestore.rules enforces (users/{uid}, not marked
-  // inactive) - the Admin SDK bypasses rules, so it has to be checked here.
-  try {
-    const userSnap = await getFirestore(adminApp).collection("users").doc(decoded.uid).get();
-    if (!userSnap.exists || userSnap.data().active === false) {
-      return NextResponse.json({ error: "Forbidden." }, { status: 403 });
-    }
-  } catch (error) {
-    console.error("Tally export - access check failed: ", error);
-    return NextResponse.json({ error: "Failed to export - try again." }, { status: 500 });
-  }
 
   const { searchParams } = new URL(request.url);
   const todayStr = toShopDateString(new Date());
