@@ -427,3 +427,55 @@ describe("cashier writes must belong to a sale they're recording", () => {
     }));
   });
 });
+
+describe("limits and edge cases", () => {
+  // Every product write in a sale re-checks the users doc and the new sale
+  // doc. Rules cap document lookups per request, so make sure a big cart
+  // isn't rejected - the cached repeat lookups must not add up.
+  test("a cashier can sell 10 products in one sale", async () => {
+    const productIds = Array.from({ length: 10 }, (_, i) => `bulk-${i}`);
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      for (const id of productIds) {
+        await setDoc(doc(ctx.firestore(), "products", id), { name: id, stock_kg: 20, salesCount: 0, cost_price_per_kg: 100 });
+      }
+    });
+    const db = dbAs(CASHIER);
+    await assertSucceeds(runTransaction(db, async (tx) => {
+      const saleRef = doc(db, "transactions", "sale-big");
+      await tx.get(saleRef);
+      const refs = productIds.map((id) => doc(db, "products", id));
+      const snaps = [];
+      for (const ref of refs) snaps.push(await tx.get(ref));
+      const customerRef = doc(db, "customers", "9876543210");
+      const customer = await tx.get(customerRef);
+      const counterRef = doc(db, "counters", "sales_2026-27");
+      const counter = await tx.get(counterRef);
+      const accountRefs = ["debtors", "sales", "cogs", "inventory"].map((id) => doc(db, "accounts", id));
+      const accounts = [];
+      for (const ref of accountRefs) accounts.push(await tx.get(ref));
+
+      tx.set(saleRef, { ...saleDoc(CASHIER, 1000), items: productIds.map((id) => ({ id, weight_kg: 1, billedPrice: 100 })) });
+      refs.forEach((ref, i) => tx.update(ref, { stock_kg: snaps[i].data().stock_kg - 1, salesCount: 1, lastSaleId: "sale-big" }));
+      tx.update(customerRef, { balance: customer.data().balance + 1000, lastSaleId: "sale-big" });
+      tx.set(doc(collection(db, "customers", "9876543210", "entries")), { type: "debit", amount: 1000, sourceTxnId: "sale-big" });
+      tx.set(counterRef, { seq: counter.data().seq + 1 }, { merge: true });
+      accounts.forEach((snap, i) => {
+        tx.set(accountRefs[i], { currentBalance: (snap.data().currentBalance || 0) + 1 }, { merge: true });
+        tx.set(doc(collection(accountRefs[i], "entries")), { type: "debit", amount: 1, voucherType: "sales" });
+      });
+      tx.set(doc(collection(db, "vouchers")), voucherDoc({ createdBy: { uid: CASHIER } }));
+    }));
+  });
+
+  test("a cashier can't add a negative khata entry or take stock below zero", async () => {
+    const db = dbAs(CASHIER);
+    await assertFails(runTransaction(db, async (tx) => {
+      tx.set(doc(db, "transactions", "sale-neg"), saleDoc(CASHIER, 100));
+      tx.set(doc(collection(db, "customers", "9876543210", "entries")), { type: "debit", amount: -500, sourceTxnId: "sale-neg" });
+    }));
+    await assertFails(runTransaction(db, async (tx) => {
+      tx.set(doc(db, "transactions", "sale-oversell"), saleDoc(CASHIER));
+      tx.update(doc(db, "products", "cashew"), { stock_kg: -5, salesCount: 4, lastSaleId: "sale-oversell" });
+    }));
+  });
+});

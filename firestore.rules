@@ -76,6 +76,7 @@ service cloud.firestore {
         || (isStaff()
           && changedOnly(['stock_kg', 'salesCount', 'lastSaleId'])
           && request.resource.data.stock_kg < resource.data.stock_kg
+          && request.resource.data.stock_kg >= 0
           && request.resource.data.get('salesCount', 0) == resource.data.get('salesCount', 0) + 1
           && isNewOwnSale(request.resource.data.get('lastSaleId', null)));
     }
@@ -116,6 +117,7 @@ service cloud.firestore {
       allow create: if isOwner()
         || (isStaff()
           && request.resource.data.type == 'debit'
+          && request.resource.data.amount > 0
           && isNewOwnSale(request.resource.data.get('sourceTxnId', null))
           && request.resource.data.amount <= saleCreditLimit(request.resource.data.sourceTxnId));
       allow update, delete: if false;
