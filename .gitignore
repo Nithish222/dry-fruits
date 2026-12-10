@@ -44,8 +44,13 @@ ui-debug.log*
 *.tsbuildinfo
 next-env.d.ts
 
-# JSON
-*.json
-!firebase.json
-!functions/package.json
-!functions/package-lock.json
+# Credentials - never commit a service account key. Targeted rather
+# than a blanket *.json, which also hid tsconfig.json (the @/* path
+# alias) and broke every git-based build.
+*serviceAccount*.json
+*serviceaccount*.json
+*service-account*.json
+*-firebase-adminsdk-*.json
+
+# Local Claude Code settings
+.claude/settings.local.json
