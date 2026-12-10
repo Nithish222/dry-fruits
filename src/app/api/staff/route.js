@@ -134,11 +134,29 @@ export async function PATCH(request) {
   }
 
   const app = getAdminApp();
-  const ref = getFirestore(app).collection("users").doc(uid);
+  const db = getFirestore(app);
+  const ref = db.collection("users").doc(uid);
   try {
-    const snap = await ref.get();
-    if (!snap.exists) return NextResponse.json({ error: "Staff member not found." }, { status: 404 });
-    await ref.update({ ...update, updatedAt: FieldValue.serverTimestamp(), updatedBy: access.uid });
+    // In a transaction, re-reading every active owner, so two owners
+    // demoting each other at the same moment can't both succeed and leave
+    // nobody able to manage staff - one of the two commits retries and
+    // sees the other's change.
+    const outcome = await db.runTransaction(async (tx) => {
+      const snap = await tx.get(ref);
+      if (!snap.exists) return "not-found";
+      const target = snap.data();
+      const removesOwner =
+        target.role === "owner" && target.active !== false && (update.role === "cashier" || update.active === false);
+      if (removesOwner) {
+        const owners = await tx.get(db.collection("users").where("role", "==", "owner"));
+        const otherActiveOwners = owners.docs.filter((d) => d.id !== uid && d.data().active !== false);
+        if (otherActiveOwners.length === 0) return "last-owner";
+      }
+      tx.update(ref, { ...update, updatedAt: FieldValue.serverTimestamp(), updatedBy: access.uid });
+      return "ok";
+    });
+    if (outcome === "not-found") return NextResponse.json({ error: "Staff member not found." }, { status: 404 });
+    if (outcome === "last-owner") return badRequest("There must always be at least one active owner.");
     if (update.active !== undefined) {
       await getAuth(app).updateUser(uid, { disabled: !update.active });
       if (!update.active) await getAuth(app).revokeRefreshTokens(uid);

@@ -119,7 +119,7 @@ async function creditSale(db, saleId = "sale-new", uid = STAFF) {
     const accounts = [];
     for (const ref of accountRefs) accounts.push(await tx.get(ref));
 
-    tx.update(customerRef, { balance: customer.data().balance + 900 });
+    tx.update(customerRef, { balance: customer.data().balance + 900, lastSaleId: saleId });
     tx.set(doc(collection(db, "customers", "9876543210", "entries")), {
       type: "debit", amount: 900, note: "Credit sale", sourceTxnId: saleId, createdAt: serverTimestamp(),
     });
@@ -127,8 +127,9 @@ async function creditSale(db, saleId = "sale-new", uid = STAFF) {
       items: [{ id: "cashew", name: "Cashew", weight_kg: 1, billedPrice: 900, subtotal: 900, costPriceAtSale: 700 }],
       grandTotal: 900, createdAt: new Date(), payment: { mode: "credit", amountReceived: 0, creditAmount: 900 },
       customer: { id: "9876543210", name: "Ravi", phoneNumber: "9876543210" },
+      createdBy: { uid, email: null },
     });
-    tx.update(productRef, { stock_kg: product.data().stock_kg - 1, salesCount: product.data().salesCount + 1 });
+    tx.update(productRef, { stock_kg: product.data().stock_kg - 1, salesCount: product.data().salesCount + 1, lastSaleId: saleId });
     tx.set(counterRef, { seq: counter.data().seq + 1, updatedAt: serverTimestamp() }, { merge: true });
     accounts.forEach((snap, i) => {
       tx.set(accountRefs[i], { currentBalance: (snap.data().currentBalance || 0) + 1 }, { merge: true });
@@ -363,5 +364,66 @@ describe("cashier", () => {
     const db = dbAs(CASHIER);
     await assertFails(updateDoc(doc(db, "transactions", "sale-1"), { grandTotal: 1 }));
     await assertFails(deleteDoc(doc(db, "transactions", "sale-1")));
+  });
+});
+
+// A bare sale doc as the cashier would write it, for the "tied to a sale" tests.
+function saleDoc(uid, creditAmount = 0) {
+  return {
+    items: [], grandTotal: 100, createdAt: new Date(),
+    payment: { mode: creditAmount > 0 ? "credit" : "cash", amountReceived: 0, creditAmount },
+    customer: { id: "9876543210", name: "Ravi", phoneNumber: "9876543210" },
+    createdBy: { uid, email: null },
+  };
+}
+
+describe("cashier writes must belong to a sale they're recording", () => {
+  test("can create a new customer as part of their sale", async () => {
+    const db = dbAs(CASHIER);
+    await assertSucceeds(runTransaction(db, async (tx) => {
+      tx.set(doc(db, "transactions", "sale-newcust"), saleDoc(CASHIER, 300));
+      tx.set(doc(db, "customers", "9000000000"), { name: "New", phoneNumber: "9000000000", balance: 300, lastSaleId: "sale-newcust" });
+      tx.set(doc(collection(db, "customers", "9000000000", "entries")), { type: "debit", amount: 300, sourceTxnId: "sale-newcust" });
+    }));
+  });
+
+  test("can't record a sale in someone else's name", async () => {
+    await assertFails(setDoc(doc(dbAs(CASHIER), "transactions", "sale-x"), saleDoc(OWNER)));
+  });
+
+  test("can't take stock down without a sale", async () => {
+    const db = dbAs(CASHIER);
+    await assertFails(updateDoc(doc(db, "products", "cashew"), { stock_kg: 40, salesCount: 4 }));
+    // ...or by pointing at a sale that already exists
+    await assertFails(updateDoc(doc(db, "products", "cashew"), { stock_kg: 40, salesCount: 4, lastSaleId: "sale-1" }));
+  });
+
+  test("can't raise a balance without a sale, or by more than its credit", async () => {
+    const db = dbAs(CASHIER);
+    const ref = doc(db, "customers", "9876543210");
+    await assertFails(updateDoc(ref, { balance: 5000 }));
+    await assertFails(updateDoc(ref, { balance: 5000, lastSaleId: "sale-1" }));
+    await assertFails(runTransaction(db, async (tx) => {
+      tx.set(doc(db, "transactions", "sale-small"), saleDoc(CASHIER, 100));
+      tx.update(ref, { balance: 200 + 5000, lastSaleId: "sale-small" });
+    }));
+    await assertSucceeds(runTransaction(db, async (tx) => {
+      tx.set(doc(db, "transactions", "sale-ok"), saleDoc(CASHIER, 100));
+      tx.update(ref, { balance: 300, lastSaleId: "sale-ok" });
+    }));
+  });
+
+  test("can't create a customer with a balance and no sale", async () => {
+    await assertFails(setDoc(doc(dbAs(CASHIER), "customers", "9111111111"), { name: "X", phoneNumber: "9111111111", balance: 9999 }));
+  });
+
+  test("can't add a debit entry without a sale, or above its credit", async () => {
+    const db = dbAs(CASHIER);
+    await assertFails(setDoc(doc(collection(db, "customers", "9876543210", "entries")), { type: "debit", amount: 50 }));
+    await assertFails(setDoc(doc(collection(db, "customers", "9876543210", "entries")), { type: "debit", amount: 50, sourceTxnId: "sale-1" }));
+    await assertFails(runTransaction(db, async (tx) => {
+      tx.set(doc(db, "transactions", "sale-e"), saleDoc(CASHIER, 10));
+      tx.set(doc(collection(db, "customers", "9876543210", "entries")), { type: "debit", amount: 500, sourceTxnId: "sale-e" });
+    }));
   });
 });

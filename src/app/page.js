@@ -130,16 +130,21 @@ async function commitTransactionToFirestore(payload, fallbackId) {
     const voucherLines = buildSalesVoucherLines({ payment: payload.payment, grandTotal: payload.grandTotal, cogsAmount, systemAccounts });
     const voucherContext = await readVoucherPostContext(transaction, { lines: voucherLines, voucherType: "sales", date: voucherDate });
 
+    // lastSaleId (here and on each product below) names the sale this
+    // write belongs to - firestore.rules only lets a cashier create a
+    // customer, raise a balance or take stock down when that sale is being
+    // created in this same commit, by them.
     if (!customerDoc.exists()) {
       transaction.set(customerRef, {
         name: payload.customer.name,
         phoneNumber: payload.customer.phoneNumber,
         createdAt: serverTimestamp(),
         balance: creditAmount,
+        lastSaleId: transactionRef.id,
       });
     } else if (creditAmount > 0) {
       const currentBalance = customerDoc.data().balance || 0;
-      transaction.update(customerRef, { balance: roundRs(currentBalance + creditAmount) });
+      transaction.update(customerRef, { balance: roundRs(currentBalance + creditAmount), lastSaleId: transactionRef.id });
     }
 
     if (creditAmount > 0) {
@@ -180,7 +185,7 @@ async function commitTransactionToFirestore(payload, fallbackId) {
     });
 
     for (const update of productUpdates) {
-      transaction.update(update.ref, { stock_kg: update.newStock, salesCount: update.salesCount });
+      transaction.update(update.ref, { stock_kg: update.newStock, salesCount: update.salesCount, lastSaleId: transactionRef.id });
     }
 
     writeVoucherPost(transaction, {
@@ -334,10 +339,16 @@ export default function Home() {
           // denied because the cashier who rang it up was deactivated) -
           // keep it queued, but flag it instead of retrying it forever.
           console.error(`Failed to sync queued transaction ${entry.localId}: `, error);
-          const reason = error?.code === "permission-denied"
-            ? "Not allowed - the account that made this sale may have been deactivated."
-            : error?.message || "Unknown error";
-          markPendingTransactionFailed(entry.localId, reason);
+          // Only flag failures a retry can't fix: rejected by the rules, or
+          // the sale's own validation (out of stock, product gone - plain
+          // Errors with no Firestore code). Transient Firestore errors
+          // (deadline-exceeded, aborted, internal...) stay queued for the
+          // next automatic flush.
+          if (error?.code === "permission-denied") {
+            markPendingTransactionFailed(entry.localId, "Not allowed - the account that made this sale may have been deactivated, or a different account is signed in.");
+          } else if (!error?.code) {
+            markPendingTransactionFailed(entry.localId, error?.message || "Unknown error");
+          }
         }
       }
     }

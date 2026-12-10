@@ -34,6 +34,28 @@ service cloud.firestore {
       return request.resource.data.diff(resource.data).affectedKeys().hasOnly(keys);
     }
 
+    // Ties a cashier's write to a sale: the transactions/{saleId} doc must
+    // be created in this very commit (absent before, present after) and
+    // in the cashier's own name. Without this, each write would be judged
+    // on its own, and a cashier could raise a balance or take stock down
+    // from devtools with no sale on record. It doesn't prove the amounts
+    // are right (rules can't walk the items list) - it guarantees there's
+    // a sale, attributed to them, to audit.
+    function txPath(saleId) {
+      return /databases/$(database)/documents/transactions/$(saleId);
+    }
+    function isNewOwnSale(saleId) {
+      return saleId is string
+        && !exists(txPath(saleId))
+        && existsAfter(txPath(saleId))
+        && getAfter(txPath(saleId)).data.createdBy.uid == request.auth.uid;
+    }
+    // The sale's credit component (+1 paisa of rounding slack) - the most
+    // any one sale may add to a customer's balance.
+    function saleCreditLimit(saleId) {
+      return getAfter(txPath(saleId)).data.payment.get('creditAmount', 0) + 0.01;
+    }
+
     // A user may read only their own doc (the app reads it at sign-in for
     // the role); owners may list everyone. Never client-writable.
     match /users/{uid} {
@@ -42,8 +64,9 @@ service cloud.firestore {
       allow write: if false;
     }
 
-    // Cashiers can only take stock *down* by a sale and bump that
-    // product's salesCount by exactly one - never touch prices or cost.
+    // Cashiers can only take stock *down* as part of a sale they're
+    // recording in the same commit, bumping salesCount by exactly one -
+    // never touch prices or cost.
     // (cost_price_per_kg is still readable by staff: hidden from cashiers
     // in the UI only, an accepted v1 risk.)
     match /products/{productId} {
@@ -51,34 +74,50 @@ service cloud.firestore {
       allow create, delete: if isOwner();
       allow update: if isOwner()
         || (isStaff()
-          && changedOnly(['stock_kg', 'salesCount'])
+          && changedOnly(['stock_kg', 'salesCount', 'lastSaleId'])
           && request.resource.data.stock_kg < resource.data.stock_kg
-          && request.resource.data.get('salesCount', 0) == resource.data.get('salesCount', 0) + 1);
+          && request.resource.data.get('salesCount', 0) == resource.data.get('salesCount', 0) + 1
+          && isNewOwnSale(request.resource.data.get('lastSaleId', null)));
     }
 
-    // Sales: any staff member can ring one up; only the owner can alter or
+    // Sales: any staff member can ring one up - a cashier only in their own
+    // name (createdBy is the audit trail); only the owner can alter or
     // remove one.
     match /transactions/{transactionId} {
-      allow read, create: if isStaff();
+      allow read: if isStaff();
+      allow create: if isOwner()
+        || (isStaff() && request.resource.data.createdBy.uid == request.auth.uid);
       allow update, delete: if isOwner();
     }
 
-    // A credit sale creates the customer or raises their balance. Lowering
-    // a balance (payments, returns) or editing anything else is owner-only.
+    // A cashier's sale can create the customer or raise their balance by
+    // at most that sale's credit amount. Lowering a balance (payments,
+    // returns) or editing anything else is owner-only.
     match /customers/{customerId} {
-      allow read, create: if isStaff();
+      allow read: if isStaff();
+      allow create: if isOwner()
+        || (isStaff()
+          && isNewOwnSale(request.resource.data.get('lastSaleId', null))
+          && request.resource.data.balance >= 0
+          && request.resource.data.balance <= saleCreditLimit(request.resource.data.lastSaleId));
       allow update: if isOwner()
         || (isStaff()
-          && changedOnly(['balance'])
-          && request.resource.data.balance > resource.data.get('balance', 0));
+          && changedOnly(['balance', 'lastSaleId'])
+          && request.resource.data.balance > resource.data.get('balance', 0)
+          && isNewOwnSale(request.resource.data.get('lastSaleId', null))
+          && request.resource.data.balance - resource.data.get('balance', 0) <= saleCreditLimit(request.resource.data.lastSaleId));
       allow delete: if isOwner();
     }
 
     // Per-customer ledger entries - create-only. Cashiers can only add the
-    // debit a credit sale writes.
+    // debit their own credit sale writes, for at most its credit amount.
     match /customers/{customerId}/entries/{entryId} {
       allow read: if isStaff();
-      allow create: if isOwner() || (isStaff() && request.resource.data.type == 'debit');
+      allow create: if isOwner()
+        || (isStaff()
+          && request.resource.data.type == 'debit'
+          && isNewOwnSale(request.resource.data.get('sourceTxnId', null))
+          && request.resource.data.amount <= saleCreditLimit(request.resource.data.sourceTxnId));
       allow update, delete: if false;
     }
 
