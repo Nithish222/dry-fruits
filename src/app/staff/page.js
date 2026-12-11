@@ -123,7 +123,7 @@ export default function StaffPage() {
             update(
               member,
               { active: !member.active },
-              member.active ? `Deactivate ${member.name}? They'll be signed out and can't log in until reactivated.` : null
+              member.active ? `Deactivate ${member.name}? Any open session is signed out straight away, and they can't log in until reactivated.` : null
             )
           }
         >
