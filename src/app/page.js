@@ -11,6 +11,7 @@ import { getPendingTransactions, isOfflineError, queueTransaction, removePending
 import { readVoucherPostContext, writeVoucherPost } from "@/lib/accounting";
 import { buildSalesVoucherLines } from "@/lib/khataVouchers";
 import { getSystemAccounts } from "@/lib/systemAccounts";
+import { scaleLinesToTotal } from "@/lib/priceSplit.mjs";
 import PageHeader from "@/components/ui/PageHeader";
 import Card from "@/components/ui/Card";
 import Modal from "@/components/ui/Modal";
@@ -616,29 +617,49 @@ export default function Home() {
     });
 
   // Total is always a mirror of the live sum of every item's current
-  // effective value - editing it directly means "split this difference
-  // equally across every item, from wherever each currently sits" (not
-  // reset to catalog first), confirmed against a worked example: items at
-  // 40/40/60 (two already individually adjusted) typing a new Total of 150
-  // nudges all three by the same +10/3, not just the untouched one.
+  // effective value. Editing it directly scales every line by the same
+  // ratio (so each item moves by the same percentage, in proportion to its
+  // own selling price), from wherever each line sat when the edit began -
+  // not reset to catalog first. E.g. 300/435/1400 (= 2135) with a new
+  // Total of 2100 becomes 295.08/427.87/1377.05.
+  //
+  // The starting line values are captured once per edit (until blur) and
+  // every keystroke rescales from *them*. Rescaling from the previous
+  // keystroke's result instead compounds: typing "2100" over "2135" passes
+  // through totals like 21 and 210, and any line rounded down to 0 on the
+  // way could never scale back up. The split itself (exact to the paisa,
+  // leftovers on the largest lines) is scaleLinesToTotal in
+  // src/lib/priceSplit.mjs, unit tested in tests/priceSplit.test.mjs.
+  const totalEditBaselineRef = useRef(null);
   const handleTotalChange = (rawValue) => {
     setTotalDraft(rawValue);
-    if (cart.length === 0 || rawValue === "" || rawValue === "-") return;
+    if (cart.length === 0) return;
+    if (!totalEditBaselineRef.current) {
+      totalEditBaselineRef.current = Object.fromEntries(cart.map((item) => [item.id, getEffectiveLineTotal(item)]));
+    }
+    if (rawValue === "" || rawValue === "-") return;
     const parsed = Number(rawValue);
     if (!Number.isFinite(parsed)) return;
-    const newTotal = Math.max(0, parsed);
-    const delta = newTotal - reviewTotal;
-    const perItemDelta = delta / cart.length;
+    const baseline = totalEditBaselineRef.current;
+    const scaled = scaleLinesToTotal(
+      Object.fromEntries(cart.map((item) => [item.id, baseline[item.id] ?? getEffectiveLineTotal(item)])),
+      parsed
+    );
     setPriceOverrides((prev) => {
       const next = { ...prev };
       cart.forEach((item) => {
-        const current = prev[item.id] ?? getCatalogLineTotal(item);
-        next[item.id] = roundRs(Math.max(0, current + perItemDelta));
+        // A line that lands back on its catalog price isn't an override -
+        // drop it, so "Reset all" only lights up when something differs.
+        if (scaled[item.id] === getCatalogLineTotal(item)) delete next[item.id];
+        else next[item.id] = scaled[item.id];
       });
       return next;
     });
   };
-  const handleTotalBlur = () => setTotalDraft(null);
+  const handleTotalBlur = () => {
+    totalEditBaselineRef.current = null;
+    setTotalDraft(null);
+  };
 
   // Revert one item back to its catalog price - same underlying action as
   // clearOverride (used elsewhere to invalidate a stale override), just
@@ -655,6 +676,7 @@ export default function Home() {
   const resetAllPrices = () => {
     setPriceOverrides({});
     setItemPriceDrafts({});
+    totalEditBaselineRef.current = null;
     setTotalDraft(null);
   };
 
@@ -675,6 +697,7 @@ export default function Home() {
       return;
     }
     setItemPriceDrafts({});
+    totalEditBaselineRef.current = null;
     setTotalDraft(null);
     setCheckoutStep("review");
   };
@@ -707,6 +730,7 @@ export default function Home() {
     setCheckoutStep("cart");
     setPriceOverrides({});
     setItemPriceDrafts({});
+    totalEditBaselineRef.current = null;
     setTotalDraft(null);
   };
   const requestClearCart = () => setShowClearCartConfirm(true);

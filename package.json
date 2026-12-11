@@ -7,7 +7,8 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
-    "test:rules": "firebase emulators:exec --only firestore --project demo-dryfruits \"node --test tests/rules.test.mjs\""
+    "test:rules": "firebase emulators:exec --only firestore --project demo-dryfruits \"node --test tests/rules.test.mjs\"",
+    "test:unit": "node --test tests/priceSplit.test.mjs"
   },
   "dependencies": {
     "clsx": "^2.1.1",
