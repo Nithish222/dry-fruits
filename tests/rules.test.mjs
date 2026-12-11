@@ -199,6 +199,9 @@ describe("access allowlist", () => {
     await assertFails(setDoc(doc(dbAs(STRANGER), "users", STRANGER), { active: true }));
     // ...but can read their own (missing) doc, which is how the app shows "No access".
     await assertSucceeds(getDoc(doc(dbAs(STRANGER), "users", STRANGER)));
+    // A deactivated user can still read their own doc - the app's live
+    // listener on it is what signs an open session out on deactivation.
+    await assertSucceeds(getDoc(doc(dbAs(INACTIVE), "users", INACTIVE)));
   });
 });
 
