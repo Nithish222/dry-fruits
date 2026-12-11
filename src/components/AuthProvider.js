@@ -8,6 +8,7 @@ import { usePathname, useRouter } from 'next/navigation';
 
 const AuthContext = createContext();
 const ROLES = ['owner', 'cashier'];
+const ROLE_RANK = { cashier: 1, owner: 2 };
 // Last known role per uid, so a till that reloads while offline (and has
 // nothing cached) keeps the role it had instead of being locked out or,
 // worse, guessing. Firestore rules still enforce the real role once online.
@@ -82,6 +83,7 @@ export function AuthProvider({ children }) {
     let retryTimer = null;
     let fallbackTimer = null;
     let settledFromServer = false;
+    let failures = 0;
     const isOffline = () => typeof navigator !== 'undefined' && navigator.onLine === false;
     const applyRememberedRole = () => setProfile({ uid, role: readCachedRole(uid), name: null, loaded: true });
 
@@ -94,21 +96,29 @@ export function AuthProvider({ children }) {
 
           if (snap.metadata.fromCache) {
             if (settledFromServer) return; // already have the server's answer
-            if (next.role) {
-              // A cached grant is fine to start with - the server snapshot
-              // follows and corrects it, and the rules enforce the real role.
+            const remembered = readCachedRole(uid);
+            if (next.role && remembered) {
+              // A cached grant can start the session - the server snapshot
+              // follows and corrects it, and the rules enforce the real role -
+              // but never above the last server-confirmed role, so a demoted
+              // owner doesn't flash owner pages from a stale copy.
+              const role = ROLE_RANK[next.role] <= ROLE_RANK[remembered] ? next.role : remembered;
+              setProfile({ uid, role, name: next.name, loaded: true });
+            } else if (next.role && isOffline()) {
               setProfile({ uid, role: next.role, name: next.name, loaded: true });
             } else if (isOffline()) {
               // Cached "no access" or no cached doc at all, and no server to
               // ask: fall back to the last role this device saw confirmed.
               applyRememberedRole();
             }
-            // Online with a cached "no access": wait for the server rather
-            // than flash No access (or sign out) on a stale copy.
+            // Online with a cached "no access", or a cached role this device
+            // has never seen confirmed: wait for the server rather than act
+            // on a stale copy.
             return;
           }
 
           settledFromServer = true;
+          failures = 0;
           clearTimeout(fallbackTimer);
           writeCachedRole(uid, next.role);
           setProfile({ uid, role: next.role, name: next.name, loaded: true });
@@ -121,10 +131,14 @@ export function AuthProvider({ children }) {
           }
           // A listener that errors is closed for good - resubscribe, or
           // deactivation and role changes would stop reaching this session.
-          // Meanwhile keep the last confirmed role; the rules enforce it.
-          console.error('Access listener failed, retrying: ', error);
+          // Backs off 5s, 10s, 20s... up to 5 min so a persistent error
+          // doesn't spin. Meanwhile keep the last confirmed role; the rules
+          // enforce it.
+          const delay = Math.min(5000 * 2 ** failures, 5 * 60 * 1000);
+          failures += 1;
+          console.error(`Access listener failed, retrying in ${delay / 1000}s: `, error);
           if (!settledFromServer) applyRememberedRole();
-          retryTimer = setTimeout(subscribe, 5000);
+          retryTimer = setTimeout(subscribe, delay);
         }
       );
     };
