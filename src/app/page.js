@@ -11,6 +11,7 @@ import { getPendingTransactions, isOfflineError, queueTransaction, removePending
 import { readVoucherPostContext, writeVoucherPost } from "@/lib/accounting";
 import { buildSalesVoucherLines } from "@/lib/khataVouchers";
 import { getSystemAccounts } from "@/lib/systemAccounts";
+import { scaleLinesToTotal } from "@/lib/priceSplit.mjs";
 import PageHeader from "@/components/ui/PageHeader";
 import Card from "@/components/ui/Card";
 import Modal from "@/components/ui/Modal";
@@ -626,7 +627,9 @@ export default function Home() {
   // every keystroke rescales from *them*. Rescaling from the previous
   // keystroke's result instead compounds: typing "2100" over "2135" passes
   // through totals like 21 and 210, and any line rounded down to 0 on the
-  // way could never scale back up.
+  // way could never scale back up. The split itself (exact to the paisa,
+  // leftovers on the largest lines) is scaleLinesToTotal in
+  // src/lib/priceSplit.mjs, unit tested in tests/priceSplit.test.mjs.
   const totalEditBaselineRef = useRef(null);
   const handleTotalChange = (rawValue) => {
     setTotalDraft(rawValue);
@@ -637,24 +640,21 @@ export default function Home() {
     if (rawValue === "" || rawValue === "-") return;
     const parsed = Number(rawValue);
     if (!Number.isFinite(parsed)) return;
-    const newTotal = roundRs(Math.max(0, parsed));
     const baseline = totalEditBaselineRef.current;
-    const baseSum = cart.reduce((sum, item) => sum + (baseline[item.id] ?? getEffectiveLineTotal(item)), 0);
-
-    const next = {};
-    cart.forEach((item) => {
-      const base = baseline[item.id] ?? getEffectiveLineTotal(item);
-      // All lines at ₹0 has no ratio to scale by - fall back to an even split.
-      next[item.id] = roundRs(baseSum > 0 ? (base * newTotal) / baseSum : newTotal / cart.length);
+    const scaled = scaleLinesToTotal(
+      Object.fromEntries(cart.map((item) => [item.id, baseline[item.id] ?? getEffectiveLineTotal(item)])),
+      parsed
+    );
+    setPriceOverrides((prev) => {
+      const next = { ...prev };
+      cart.forEach((item) => {
+        // A line that lands back on its catalog price isn't an override -
+        // drop it, so "Reset all" only lights up when something differs.
+        if (scaled[item.id] === getCatalogLineTotal(item)) delete next[item.id];
+        else next[item.id] = scaled[item.id];
+      });
+      return next;
     });
-    // Per-line paisa rounding can leave the sum a few paise off the typed
-    // Total - put the remainder on the largest line so they always agree.
-    const remainder = roundRs(newTotal - cart.reduce((sum, item) => sum + next[item.id], 0));
-    if (remainder !== 0) {
-      const largest = cart.reduce((a, b) => (next[b.id] > next[a.id] ? b : a));
-      next[largest.id] = roundRs(Math.max(0, next[largest.id] + remainder));
-    }
-    setPriceOverrides((prev) => ({ ...prev, ...next }));
   };
   const handleTotalBlur = () => {
     totalEditBaselineRef.current = null;
