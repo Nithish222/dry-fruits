@@ -136,11 +136,11 @@ function EntryRow({ entry }) {
   );
 }
 
-export default function StockEntriesList({ entries, loading }) {
+export default function StockEntriesList({ entries, loading, title = "Stock Entries", emptyMessage = "No stock entries yet." }) {
   return (
     <Card padding="p-0" className="overflow-hidden">
       <div className="px-6 py-4 border-b border-warmgray-100 dark:border-warmgray-700">
-        <h2 className="text-sm font-bold text-ink-900 dark:text-ink-50 tracking-wide uppercase">Stock Entries</h2>
+        <h2 className="text-sm font-bold text-ink-900 dark:text-ink-50 tracking-wide uppercase">{title}</h2>
       </div>
       <Table variant="comfortable">
         <THead>
@@ -163,7 +163,7 @@ export default function StockEntriesList({ entries, loading }) {
           ) : entries.length === 0 ? (
             <tr>
               <td colSpan="6" className="text-left px-6 py-10 text-warmgray-500 dark:text-warmgray-400">
-                No stock entries yet.
+                {emptyMessage}
               </td>
             </tr>
           ) : (

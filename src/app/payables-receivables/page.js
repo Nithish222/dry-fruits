@@ -16,10 +16,9 @@ import { Wallet } from "@/components/ui/icons";
 
 const SKELETON_ROWS = 6;
 const TAB_OPTIONS = [
-  { value: "unified", label: "Unified" },
-  { value: "receivables", label: "Receivables" },
+  { value: "overview", label: "Overview" },
   { value: "payables", label: "Payables" },
-  { value: "entries", label: "Stock Entries" },
+  { value: "receivables", label: "Receivables" },
 ];
 
 // One cell of the divided-grid summary strip - same shape already used by
@@ -88,13 +87,15 @@ function LedgerList({ title, columnLabel, rows, loading, emptyMessage, onRowClic
   );
 }
 
-// Tally/Khata: receivables (Phase 1 - customers who owe the shop), payables
-// (Phase 2 - suppliers the shop owes), and a Unified view combining both
-// (Phase 3) - all on one page behind a tab, rather than separate nav items.
-// This is exactly why the page (and route) were named "Tally" instead of
-// "Receivables" back in Phase 1.
-export default function TallyPage() {
-  const [activeTab, setActiveTab] = useState("unified");
+// Payables & Receivables (formerly the Tally page, /tally redirects here).
+// Payables = the shop buying wholesale on account (suppliers it owes);
+// Receivables = the shop selling wholesale on account (buyers who owe it).
+// Each side has its own "+ Add" form (party, invoice, products, payment and
+// stock status - the Stock Entry form locked to that direction), its
+// running balances, and its entries; Overview shows both and the net.
+export default function PayablesReceivablesPage() {
+  const [activeTab, setActiveTab] = useState("overview");
+  const [showAddForm, setShowAddForm] = useState(false);
 
   const [customers, setCustomers] = useState([]);
   const [loadingCustomers, setLoadingCustomers] = useState(true);
@@ -190,30 +191,76 @@ export default function TallyPage() {
     setShowSupplierLookup(true);
   };
 
-  const isUnified = activeTab === "unified";
-  const isReceivables = activeTab === "receivables";
+  const isOverview = activeTab === "overview";
   const isPayables = activeTab === "payables";
-  const isEntries = activeTab === "entries";
-  const loading = isUnified ? loadingCustomers || loadingSuppliers : isReceivables ? loadingCustomers : loadingSuppliers;
+  const isReceivables = activeTab === "receivables";
+  const switchTab = (tab) => {
+    setActiveTab(tab);
+    setShowAddForm(false);
+  };
 
-  const subtitle = isUnified
-    ? "Net position across customers and suppliers"
-    : isReceivables
-    ? "Customers who owe the shop"
-    : isEntries
-    ? "Log a payable/receivable, with stock status that's pending until you mark it"
-    : "Suppliers the shop owes";
+  // Payables = the shop buying wholesale (stock in, we owe the supplier);
+  // Receivables = the shop selling wholesale (stock out, the buyer owes us).
+  const side = isPayables
+    ? {
+        direction: "in",
+        addLabel: "+ Add Payable",
+        formTitle: "New payable - buying from a supplier",
+        totalLabel: "Total Payable",
+        total: totalPayable,
+        countLabel: "Suppliers Owed",
+        rows: payables,
+        loading: loadingSuppliers,
+        listTitle: "Supplier Balances",
+        columnLabel: "Supplier",
+        emptyMessage: "No outstanding dues - all suppliers are settled up.",
+        onRowClick: openSupplierLookup,
+        getSubtext: (supplier) => supplier.phone,
+        entriesTitle: "Purchases on account",
+        entriesEmpty: "No payables recorded yet.",
+      }
+    : {
+        direction: "out",
+        addLabel: "+ Add Receivable",
+        formTitle: "New receivable - selling to a buyer",
+        totalLabel: "Total Receivable",
+        total: totalReceivable,
+        countLabel: "Customers Owing",
+        rows: receivables,
+        loading: loadingCustomers,
+        listTitle: "Customer Balances",
+        columnLabel: "Customer",
+        emptyMessage: "No outstanding balances - everyone's settled up.",
+        onRowClick: openCustomerLookup,
+        getSubtext: (customer) => customer.phoneNumber,
+        entriesTitle: "Sales on account",
+        entriesEmpty: "No receivables recorded yet.",
+      };
+
+  const subtitle = isOverview
+    ? "What the shop owes and is owed, at a glance"
+    : isPayables
+    ? "Buying wholesale - what the shop owes suppliers"
+    : "Selling wholesale - what buyers owe the shop";
 
   return (
     <main className="p-6 md:p-8 h-full flex flex-col w-full bg-cream-50 dark:bg-cream-950 min-h-screen transition-colors duration-300">
       <PageHeader
-        title="Tally"
+        title="Payables & Receivables"
         subtitle={subtitle}
         className="flex-shrink-0"
         actions={
-          <div className="flex items-center gap-3">
-            <ToggleGroup options={TAB_OPTIONS} value={activeTab} onChange={setActiveTab} />
-            {(isUnified || isPayables) && (
+          <div className="flex items-center gap-3 flex-wrap">
+            <ToggleGroup options={TAB_OPTIONS} value={activeTab} onChange={switchTab} />
+            {!isOverview && (
+              <button
+                onClick={() => setShowAddForm((open) => !open)}
+                className="text-xs font-bold px-3 py-2 rounded-lg text-white bg-clay-500 hover:bg-clay-600 transition-colors whitespace-nowrap"
+              >
+                {showAddForm ? "Close" : side.addLabel}
+              </button>
+            )}
+            {(isOverview || isPayables) && (
               <button
                 onClick={() => openSupplierLookup(null)}
                 className="text-xs font-bold px-3 py-2 rounded-lg text-clay-700 dark:text-clay-400 bg-clay-50 dark:bg-clay-950/40 border border-clay-200 dark:border-clay-800 hover:bg-clay-100 dark:hover:bg-clay-900 transition-colors whitespace-nowrap"
@@ -225,29 +272,20 @@ export default function TallyPage() {
         }
       />
 
-      {isUnified ? (
+      {isOverview ? (
         <>
           <div className="mb-6 flex-shrink-0 grid grid-cols-1 sm:grid-cols-3 gap-px rounded-xl bg-warmgray-200 dark:bg-warmgray-700 overflow-hidden">
-            <StatTile label="Total Receivable" value={`₹${formatINR(totalReceivable)}`} loading={loading} valueClassName="text-rust-600 dark:text-rust-400" />
-            <StatTile label="Total Payable" value={`₹${formatINR(totalPayable)}`} loading={loading} valueClassName="text-rust-600 dark:text-rust-400" />
+            <StatTile label="Total Receivable" value={`₹${formatINR(totalReceivable)}`} loading={loadingCustomers} valueClassName="text-rust-600 dark:text-rust-400" />
+            <StatTile label="Total Payable" value={`₹${formatINR(totalPayable)}`} loading={loadingSuppliers} valueClassName="text-rust-600 dark:text-rust-400" />
             <StatTile
               label="Net Position"
               value={`${netPosition < 0 ? "−" : ""}₹${formatINR(Math.abs(netPosition))}`}
-              loading={loading}
+              loading={loadingCustomers || loadingSuppliers}
               valueClassName={netPosition >= 0 ? "text-sage-600 dark:text-sage-400" : "text-rust-600 dark:text-rust-400"}
             />
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-            <LedgerList
-              title="Receivables"
-              columnLabel="Customer"
-              rows={receivables}
-              loading={loadingCustomers}
-              emptyMessage="No outstanding balances - everyone's settled up."
-              onRowClick={openCustomerLookup}
-              getSubtext={(customer) => customer.phoneNumber}
-            />
             <LedgerList
               title="Payables"
               columnLabel="Supplier"
@@ -257,54 +295,49 @@ export default function TallyPage() {
               onRowClick={openSupplierLookup}
               getSubtext={(supplier) => supplier.phone}
             />
-          </div>
-        </>
-      ) : isEntries ? (
-        <div className="space-y-6">
-          <Card padding="p-6">
-            <StockEntryForm customers={customers} suppliers={suppliers} />
-          </Card>
-          <StockEntriesList entries={stockEntries} loading={loadingStockEntries} />
-        </div>
-      ) : (
-        <>
-          <div className="mb-6 flex-shrink-0 grid grid-cols-2 gap-px rounded-xl bg-warmgray-200 dark:bg-warmgray-700 overflow-hidden max-w-md">
-            <StatTile
-              label={isReceivables ? "Total Receivable" : "Total Payable"}
-              value={`₹${formatINR(isReceivables ? totalReceivable : totalPayable)}`}
-              loading={loading}
-              valueClassName="text-rust-600 dark:text-rust-400"
-            />
-            <StatTile
-              label={isReceivables ? "Customers Owing" : "Suppliers Owed"}
-              value={isReceivables ? receivables.length : payables.length}
-              loading={loading}
-              skeletonWidth="w-12"
-            />
-          </div>
-
-          {isReceivables ? (
             <LedgerList
               title="Receivables"
               columnLabel="Customer"
               rows={receivables}
-              loading={loading}
+              loading={loadingCustomers}
               emptyMessage="No outstanding balances - everyone's settled up."
               onRowClick={openCustomerLookup}
               getSubtext={(customer) => customer.phoneNumber}
             />
-          ) : (
-            <LedgerList
-              title="Payables"
-              columnLabel="Supplier"
-              rows={payables}
-              loading={loading}
-              emptyMessage="No outstanding dues - all suppliers are settled up."
-              onRowClick={openSupplierLookup}
-              getSubtext={(supplier) => supplier.phone}
-            />
-          )}
+          </div>
         </>
+      ) : (
+        <div className="space-y-6">
+          <div className="flex-shrink-0 grid grid-cols-2 gap-px rounded-xl bg-warmgray-200 dark:bg-warmgray-700 overflow-hidden max-w-md">
+            <StatTile label={side.totalLabel} value={`₹${formatINR(side.total)}`} loading={side.loading} valueClassName="text-rust-600 dark:text-rust-400" />
+            <StatTile label={side.countLabel} value={side.rows.length} loading={side.loading} skeletonWidth="w-12" />
+          </div>
+
+          {showAddForm && (
+            <Card padding="p-6">
+              <h2 className="text-sm font-bold text-ink-900 dark:text-ink-50 tracking-wide uppercase mb-4">{side.formTitle}</h2>
+              {/* key: a fresh form per side, so switching tabs never carries half-typed values across */}
+              <StockEntryForm key={side.direction} customers={customers} suppliers={suppliers} fixedDirection={side.direction} />
+            </Card>
+          )}
+
+          <LedgerList
+            title={side.listTitle}
+            columnLabel={side.columnLabel}
+            rows={side.rows}
+            loading={side.loading}
+            emptyMessage={side.emptyMessage}
+            onRowClick={side.onRowClick}
+            getSubtext={side.getSubtext}
+          />
+
+          <StockEntriesList
+            title={side.entriesTitle}
+            emptyMessage={side.entriesEmpty}
+            entries={stockEntries.filter((entry) => entry.direction === side.direction)}
+            loading={loadingStockEntries}
+          />
+        </div>
       )}
 
       <CustomerLookupModal
