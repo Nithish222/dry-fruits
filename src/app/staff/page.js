@@ -209,37 +209,45 @@ export default function StaffPage() {
 
       <Modal
         isOpen={showAdd}
-        onClose={closeAdd}
+        // Not closable mid-save (Esc, backdrop, ✕) - closing would reset the
+        // form, then a failed request would leave a stale error behind.
+        onClose={saving ? undefined : closeAdd}
         title="Add Staff"
         footer={
-          <div className="flex gap-2">
-            <Button variant="secondary" size="lg" className="flex-1" onClick={closeAdd}>
+          <div className="flex gap-3">
+            <Button variant="secondary" size="md" className="flex-1" onClick={closeAdd} disabled={saving}>
               Cancel
             </Button>
-            <Button variant="primary" size="lg" className="flex-1" onClick={handleAdd} disabled={saving}>
+            <Button variant="primary" size="md" className="flex-1" onClick={handleAdd} disabled={saving}>
               {saving ? "Creating..." : "Create Login"}
             </Button>
           </div>
         }
       >
-        <div className="space-y-4">
-          <Input label="Name" className="w-full" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
+        <div className="p-5 space-y-3">
+          <Input label="Name" size="sm" className="w-full" autoComplete="off" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
           <Input
             label="Email"
             type="email"
+            size="sm"
             className="w-full"
+            autoComplete="off"
             value={form.email}
             onChange={(e) => setForm({ ...form, email: e.target.value })}
           />
           <Input
             label="Temporary password"
             type="text"
+            size="sm"
             className="w-full"
+            // "new-password" is honoured where "off" isn't - keeps password
+            // managers from offering the owner's own saved login.
+            autoComplete="new-password"
             placeholder="At least 8 characters"
             value={form.password}
             onChange={(e) => setForm({ ...form, password: e.target.value })}
           />
-          <Select label="Role" className="w-full" value={form.role} onChange={(e) => setForm({ ...form, role: e.target.value })}>
+          <Select label="Role" size="sm" className="w-full" value={form.role} onChange={(e) => setForm({ ...form, role: e.target.value })}>
             <option value="cashier">Cashier</option>
             <option value="owner">Owner</option>
           </Select>
