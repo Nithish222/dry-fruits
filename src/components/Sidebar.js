@@ -17,7 +17,7 @@ const NAV_ITEMS = [
   { name: "Transactions", path: "/transactions", icon: Receipt },
   { name: "Purchases", path: "/purchases/receive", icon: PackageCheck },
   { name: "Purchase History", path: "/purchases", icon: History },
-  { name: "Tally", path: "/tally", icon: Wallet },
+  { name: "Payables & Receivables", path: "/payables-receivables", icon: Wallet },
   { name: "Accounting", path: "/accounts", icon: BookOpen },
   { name: "Staff", path: "/staff", icon: Users },
 ];
@@ -201,7 +201,7 @@ export default function Sidebar() {
               </IconSlot>
               <span
                 className={`whitespace-nowrap text-sm overflow-hidden lg:transition-all lg:duration-300 lg:ease-in-out ${
-                  showLabels ? "max-w-[160px] opacity-100" : "max-w-0 opacity-0"
+                  showLabels ? "max-w-[180px] opacity-100" : "max-w-0 opacity-0"
                 }`}
               >
                 {item.name}

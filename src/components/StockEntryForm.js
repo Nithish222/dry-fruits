@@ -48,9 +48,13 @@ function emptyForm() {
 // resolution (match an existing customer/supplier by name, or create one)
 // mirrors SupplierLookupModal's "+ New Supplier" / checkout's customer
 // upsert exactly, just inlined here instead of behind a search-first modal.
-export default function StockEntryForm({ customers, suppliers }) {
+// `fixedDirection` ("in" | "out") locks the form to one side - used by the
+// Payables tab (buying wholesale, "in") and the Receivables tab (selling
+// wholesale, "out"), which hides the direction toggle.
+export default function StockEntryForm({ customers, suppliers, fixedDirection }) {
   const { user } = useAuth();
-  const [direction, setDirection] = useState("in");
+  const [chosenDirection, setDirection] = useState("in");
+  const direction = fixedDirection || chosenDirection;
   const [form, setForm] = useState(emptyForm());
   const [paymentStatus, setPaymentStatus] = useState("pending");
   const [stockStatus, setStockStatus] = useState("pending");
@@ -253,15 +257,17 @@ export default function StockEntryForm({ customers, suppliers }) {
 
   return (
     <div className="max-w-2xl space-y-5">
-      <ToggleGroup
-        options={DIRECTION_OPTIONS}
-        value={direction}
-        onChange={(value) => {
-          setDirection(value);
-          resetForm();
-          setSuccessMessage("");
-        }}
-      />
+      {!fixedDirection && (
+        <ToggleGroup
+          options={DIRECTION_OPTIONS}
+          value={direction}
+          onChange={(value) => {
+            setDirection(value);
+            resetForm();
+            setSuccessMessage("");
+          }}
+        />
+      )}
 
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
         <div>
