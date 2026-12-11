@@ -16,12 +16,12 @@ export default function AppShell({ children }) {
   const { user, loading, hasAccess, role } = useAuth();
   const pathname = usePathname();
   const router = useRouter();
-  const { items: navItems, loaded: navLoaded } = useNavigation();
+  const { items: navItems, confirmed: navConfirmed } = useNavigation();
   // A page is open to this user if their role allows it (src/lib/roles.js)
   // and the owner hasn't switched it off on Sidebar Setup. The switch-off
-  // check waits for the setting to load, so a slow read never bounces
-  // someone off a page that's actually on.
-  const allowed = canAccessPath(role, pathname) && (!navLoaded || isPathEnabled(navItems, pathname));
+  // check waits for the server's copy of the setting, so a slow read or a
+  // stale cached copy never bounces someone off a page that's actually on.
+  const allowed = canAccessPath(role, pathname) && (!navConfirmed || isPathEnabled(navItems, pathname));
   // Where a blocked page sends you: the first page in the owner's sidebar
   // order that this user can open.
   const home = navItems.find((item) => item.enabled && canAccessPath(role, item.path))?.path || null;

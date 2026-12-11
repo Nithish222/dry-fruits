@@ -6,32 +6,56 @@ import { db } from "@/lib/firebase";
 import { useAuth } from "@/components/AuthProvider";
 import { NAV_SETTINGS_DOC, resolveNavItems } from "@/lib/navigation";
 
-const NavigationContext = createContext({ items: resolveNavItems(null), loaded: false });
+const NavigationContext = createContext({ items: resolveNavItems(null), loaded: false, confirmed: false });
 
 // Live copy of settings/navigation (sidebar order + switched-off pages),
 // shared by the Sidebar, the route guard in AppShell and the Sidebar Setup
 // page. Only subscribes once the user is known to be staff - the rules
-// reject the read otherwise. Until it answers (or if it errors) the
-// default order with every page on is used.
+// reject the read otherwise.
+//
+//   loaded    - some copy has arrived (possibly from the local cache).
+//               Good enough to draw the sidebar in the saved order.
+//   confirmed - the server has answered (or the till is offline, so the
+//               cache is the best there is). Only then may the route guard
+//               bounce someone off a switched-off page: Firestore's
+//               persistent cache can hold an old "off" for a page the owner
+//               has since switched back on.
+//
+// Until loaded (or if the read errors) the default order with every page
+// on is used.
 export function NavigationProvider({ children }) {
   const { user, hasAccess } = useAuth();
   const uid = hasAccess ? user?.uid : null;
-  const [state, setState] = useState({ uid: null, config: null, loaded: false });
+  const [state, setState] = useState({ uid: null, config: null, loaded: false, confirmed: false });
 
   useEffect(() => {
     if (!uid) return;
+    const isOffline = () => typeof navigator !== "undefined" && navigator.onLine === false;
     return onSnapshot(
       doc(db, ...NAV_SETTINGS_DOC),
-      (snap) => setState({ uid, config: snap.exists() ? snap.data() : null, loaded: true }),
+      { includeMetadataChanges: true },
+      (snap) => {
+        const confirmed = !snap.metadata.fromCache || isOffline();
+        setState((prev) => {
+          // Once the server has answered, a later cache-only event carries
+          // nothing newer - don't let it un-confirm.
+          if (prev.uid === uid && prev.confirmed && !confirmed) return prev;
+          return { uid, config: snap.exists() ? snap.data() : null, loaded: true, confirmed };
+        });
+      },
       (error) => {
         console.error("Failed to load sidebar settings: ", error);
-        setState({ uid, config: null, loaded: true });
+        // Never bounce anyone on a setting we couldn't read.
+        setState({ uid, config: null, loaded: true, confirmed: false });
       }
     );
   }, [uid]);
 
-  const current = state.uid === uid ? state : { config: null, loaded: false };
-  const value = useMemo(() => ({ items: resolveNavItems(current.config), loaded: current.loaded }), [current.config, current.loaded]);
+  const current = state.uid === uid ? state : { config: null, loaded: false, confirmed: false };
+  const value = useMemo(
+    () => ({ items: resolveNavItems(current.config), loaded: current.loaded, confirmed: current.confirmed }),
+    [current.config, current.loaded, current.confirmed]
+  );
   return <NavigationContext.Provider value={value}>{children}</NavigationContext.Provider>;
 }
 

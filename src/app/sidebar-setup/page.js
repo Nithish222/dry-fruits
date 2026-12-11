@@ -48,6 +48,9 @@ export default function SidebarSetupPage() {
   const { user } = useAuth();
   const { items: saved, loaded } = useNavigation();
   const [draft, setDraft] = useState(null);
+  // The saved setting the draft started from, to spot a save made
+  // elsewhere (another till) while this draft is open.
+  const [draftBase, setDraftBase] = useState(null);
   const [dragIndex, setDragIndex] = useState(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
@@ -55,6 +58,18 @@ export default function SidebarSetupPage() {
   const items = draft || saved;
   const dirty = draft !== null && !sameConfig(draft, saved);
   const isDefault = sameConfig(items, resolveNavItems(null));
+  const changedElsewhere = draft !== null && draftBase !== null && !sameConfig(draftBase, saved);
+
+  // Every edit goes through here, so the first one records what it was
+  // based on.
+  const edit = (next) => {
+    if (draft === null) setDraftBase(saved);
+    setDraft(next);
+  };
+  const discard = () => {
+    setDraft(null);
+    setDraftBase(null);
+  };
   const cashierHasNoPages = !items.some((item) => item.enabled && canAccessPath("cashier", item.path));
 
   const move = (from, to) => {
@@ -62,10 +77,10 @@ export default function SidebarSetupPage() {
     const next = [...items];
     const [item] = next.splice(from, 1);
     next.splice(to, 0, item);
-    setDraft(next);
+    edit(next);
   };
 
-  const toggle = (path, enabled) => setDraft(items.map((item) => (item.path === path ? { ...item, enabled } : item)));
+  const toggle = (path, enabled) => edit(items.map((item) => (item.path === path ? { ...item, enabled } : item)));
 
   const save = async () => {
     setSaving(true);
@@ -76,7 +91,7 @@ export default function SidebarSetupPage() {
         updatedAt: serverTimestamp(),
         updatedBy: { uid: user.uid, email: user.email || null },
       });
-      setDraft(null);
+      discard();
     } catch (err) {
       console.error("Failed to save sidebar settings: ", err);
       setError("Couldn't save. Check your connection and try again.");
@@ -93,10 +108,10 @@ export default function SidebarSetupPage() {
         className="flex-shrink-0"
         actions={
           <>
-            <Button variant="ghost" size="md" disabled={saving || isDefault} onClick={() => setDraft(resolveNavItems(null))}>
+            <Button variant="ghost" size="md" disabled={saving || isDefault} onClick={() => edit(resolveNavItems(null))}>
               Reset to default
             </Button>
-            <Button variant="secondary" size="md" disabled={saving || !dirty} onClick={() => setDraft(null)}>
+            <Button variant="secondary" size="md" disabled={saving || !dirty} onClick={discard}>
               Discard
             </Button>
             <Button variant="primary" size="md" disabled={saving || !dirty} onClick={save}>
@@ -107,12 +122,17 @@ export default function SidebarSetupPage() {
       />
 
       <p className="mb-4 text-sm text-warmgray-500 dark:text-warmgray-400 max-w-2xl">
-        Changes apply to everyone once saved. A page that&apos;s switched off disappears from the sidebar and can&apos;t be opened, even from a bookmark. Drag a row, or use the arrows, to move it.
+        Changes apply to everyone once saved. A page that&apos;s switched off disappears from the sidebar and can&apos;t be opened, even from a bookmark. Use the arrows to move a page, or drag a row on a computer.
       </p>
 
       {cashierHasNoPages && (
         <p className="mb-4 text-sm font-semibold text-rust-600 dark:text-rust-400 max-w-2xl">
           Register and Transactions are both off, so cashiers won&apos;t be able to open any page.
+        </p>
+      )}
+      {changedElsewhere && (
+        <p className="mb-4 text-sm font-semibold text-rust-600 dark:text-rust-400 max-w-2xl">
+          The sidebar was changed somewhere else while you were editing. Saving will replace that change with yours. Discard to start from the latest version.
         </p>
       )}
       {error && <p className="mb-4 text-sm font-semibold text-rust-600 dark:text-rust-400">{error}</p>}
