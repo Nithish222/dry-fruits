@@ -3,6 +3,7 @@ import "./globals.css";
 import { ThemeProvider } from "@/components/ThemeProvider";
 import { AuthProvider } from "@/components/AuthProvider";
 import AppShell from "@/components/AppShell";
+import { NavigationProvider } from "@/components/NavigationProvider";
 
 // Inter has full ₹ (U+20B9) glyph coverage, which matters here - a font
 // that silently falls back or renders a tofu box for the rupee sign would
@@ -33,9 +34,11 @@ export default function RootLayout({ children, ...props }) {
     <html lang="en" className={`h-full bg-cream-50 ${inter.variable}`} suppressHydrationWarning>
       <ThemeProvider>
         <AuthProvider>
-          <body className="h-full">
-            <AppShell {...props}>{children}</AppShell>
-          </body>
+          <NavigationProvider>
+            <body className="h-full">
+              <AppShell {...props}>{children}</AppShell>
+            </body>
+          </NavigationProvider>
         </AuthProvider>
       </ThemeProvider>
     </html>
