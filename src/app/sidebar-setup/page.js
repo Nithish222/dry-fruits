@@ -58,7 +58,9 @@ export default function SidebarSetupPage() {
   const items = draft || saved;
   const dirty = draft !== null && !sameConfig(draft, saved);
   const isDefault = sameConfig(items, resolveNavItems(null));
-  const changedElsewhere = draft !== null && draftBase !== null && !sameConfig(draftBase, saved);
+  // Our own save lands in the local copy before setDoc resolves, so a
+  // saved copy that matches the draft is ours, not someone else's.
+  const changedElsewhere = draft !== null && draftBase !== null && !sameConfig(draftBase, saved) && !sameConfig(draft, saved);
 
   // Every edit goes through here, so the first one records what it was
   // based on.

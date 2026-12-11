@@ -36,12 +36,15 @@ export function NavigationProvider({ children }) {
       { includeMetadataChanges: true },
       (snap) => {
         const confirmed = !snap.metadata.fromCache || isOffline();
-        setState((prev) => {
-          // Once the server has answered, a later cache-only event carries
-          // nothing newer - don't let it un-confirm.
-          if (prev.uid === uid && prev.confirmed && !confirmed) return prev;
-          return { uid, config: snap.exists() ? snap.data() : null, loaded: true, confirmed };
-        });
+        // Always take the newest data (a cache-only event can carry a local
+        // write, e.g. the owner saving on a till whose connection dropped),
+        // but once the server has answered, never un-confirm.
+        setState((prev) => ({
+          uid,
+          config: snap.exists() ? snap.data() : null,
+          loaded: true,
+          confirmed: confirmed || (prev.uid === uid && prev.confirmed),
+        }));
       },
       (error) => {
         console.error("Failed to load sidebar settings: ", error);
