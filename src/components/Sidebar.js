@@ -6,21 +6,11 @@ import { useTheme } from "@/components/ThemeProvider";
 import { useAuth } from "@/components/AuthProvider";
 import { auth } from "@/lib/firebase";
 import { signOut } from "firebase/auth";
-import { ShoppingCart, Tag, Receipt, Sun, Moon, LogOut, LayoutDashboard, Wallet, BookOpen, PackageCheck, History, Users } from "@/components/ui/icons";
+import { Sun, Moon, LogOut } from "@/components/ui/icons";
 import { canAccessPath } from "@/lib/roles";
+import { useNavigation } from "@/components/NavigationProvider";
 import CashewIcon from "@/components/ui/CashewIcon";
 
-const NAV_ITEMS = [
-  { name: "Register", path: "/", icon: ShoppingCart },
-  { name: "Dashboard", path: "/dashboard", icon: LayoutDashboard },
-  { name: "Price Setup", path: "/admin", icon: Tag },
-  { name: "Transactions", path: "/transactions", icon: Receipt },
-  { name: "Purchases", path: "/purchases/receive", icon: PackageCheck },
-  { name: "Purchase History", path: "/purchases", icon: History },
-  { name: "Payables & Receivables", path: "/payables-receivables", icon: Wallet },
-  { name: "Accounting", path: "/accounts", icon: BookOpen },
-  { name: "Staff", path: "/staff", icon: Users },
-];
 
 const ROLE_LABELS = { owner: "Owner", cashier: "Cashier" };
 
@@ -93,8 +83,10 @@ export default function Sidebar() {
   const [isExpanded, setIsExpanded] = useState(false);
   const [isMobileOpen, setIsMobileOpen] = useState(false);
   const { user, role, staffName } = useAuth();
-  // Only the pages this role can open (src/lib/roles.js).
-  const navItems = NAV_ITEMS.filter((item) => canAccessPath(role, item.path));
+  // The owner's order from Sidebar Setup, minus switched-off pages and
+  // pages this role can't open (src/lib/roles.js).
+  const { items } = useNavigation();
+  const navItems = items.filter((item) => item.enabled && canAccessPath(role, item.path));
   const { darkMode, toggleTheme } = useTheme();
   const pathname = usePathname();
 

@@ -215,6 +215,14 @@ service cloud.firestore {
       allow delete: if false;
     }
 
+    // Shop-wide app settings (settings/navigation: sidebar order and which
+    // pages are switched off). Every staff member's app reads it to build
+    // the sidebar; only the owner changes it.
+    match /settings/{settingId} {
+      allow read: if isStaff();
+      allow write: if isOwner();
+    }
+
     // Written only by the onVoucherWritten Cloud Function (Admin SDK,
     // bypasses rules) - read-only to the owner, never client-writable.
     match /monthly_ledger_balances/{bucketId} {

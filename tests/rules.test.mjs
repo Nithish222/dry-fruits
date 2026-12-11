@@ -482,3 +482,21 @@ describe("limits and edge cases", () => {
     }));
   });
 });
+
+describe("settings (sidebar setup)", () => {
+  const navDoc = (db) => doc(db, "settings", "navigation");
+  const config = { order: ["/transactions", "/"], disabled: ["/dashboard"] };
+
+  test("owner can save; every staff member can read", async () => {
+    await assertSucceeds(setDoc(navDoc(dbAs(OWNER)), config));
+    await assertSucceeds(getDoc(navDoc(dbAs(OWNER))));
+    await assertSucceeds(getDoc(navDoc(dbAs(CASHIER))));
+  });
+
+  test("cashiers can't change it, outsiders can't read it", async () => {
+    await assertFails(setDoc(navDoc(dbAs(CASHIER)), config));
+    await assertFails(getDoc(navDoc(dbAs(STRANGER))));
+    await assertFails(getDoc(navDoc(dbAs(INACTIVE))));
+    await assertFails(getDoc(navDoc(dbAs(null))));
+  });
+});
