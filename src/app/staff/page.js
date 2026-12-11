@@ -209,7 +209,9 @@ export default function StaffPage() {
 
       <Modal
         isOpen={showAdd}
-        onClose={closeAdd}
+        // Not closable mid-save (Esc, backdrop, ✕) - closing would reset the
+        // form, then a failed request would leave a stale error behind.
+        onClose={saving ? undefined : closeAdd}
         title="Add Staff"
         footer={
           <div className="flex gap-3">
@@ -223,7 +225,7 @@ export default function StaffPage() {
         }
       >
         <div className="p-5 space-y-3">
-          <Input label="Name" size="sm" className="w-full" autoComplete="off" autoFocus value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
+          <Input label="Name" size="sm" className="w-full" autoComplete="off" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
           <Input
             label="Email"
             type="email"
@@ -238,7 +240,9 @@ export default function StaffPage() {
             type="text"
             size="sm"
             className="w-full"
-            autoComplete="off"
+            // "new-password" is honoured where "off" isn't - keeps password
+            // managers from offering the owner's own saved login.
+            autoComplete="new-password"
             placeholder="At least 8 characters"
             value={form.password}
             onChange={(e) => setForm({ ...form, password: e.target.value })}
