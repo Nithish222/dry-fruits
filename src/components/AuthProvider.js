@@ -67,29 +67,80 @@ export function AuthProvider({ children }) {
   // their own doc, even when inactive, so this keeps working after they
   // lose access to everything else. Deactivating also disables the login
   // and revokes its sessions (/api/staff), so they can't sign back in.
+  //
+  // Firestore runs with a persistent IndexedDB cache that outlives sign-out,
+  // so a snapshot can be a stale local copy. Only a server-confirmed
+  // snapshot may grant-then-revoke, sign someone out, or overwrite the
+  // remembered role: otherwise a cashier reactivated by the owner would be
+  // signed straight back out by the cached "active: false" copy from their
+  // last session. includeMetadataChanges delivers the server confirmation
+  // even when its data matches the cache.
   const uid = user?.uid || null;
   useEffect(() => {
     if (!uid) return;
-    const unsubscribe = onSnapshot(
-      doc(db, 'users', uid),
-      (snap) => {
-        const next = profileFromDoc(snap.exists() ? snap.data() : null);
-        writeCachedRole(uid, next.role);
-        setProfile({ uid, role: next.role, name: next.name, loaded: true });
-        if (next.deactivated) signOut(auth).catch((error) => console.error('Sign-out failed: ', error));
-      },
-      (error) => {
-        if (error?.code === 'permission-denied') {
-          setProfile({ uid, role: null, name: null, loaded: true });
-          return;
+    let unsubscribe = () => {};
+    let retryTimer = null;
+    let fallbackTimer = null;
+    let settledFromServer = false;
+    const isOffline = () => typeof navigator !== 'undefined' && navigator.onLine === false;
+    const applyRememberedRole = () => setProfile({ uid, role: readCachedRole(uid), name: null, loaded: true });
+
+    const subscribe = () => {
+      unsubscribe = onSnapshot(
+        doc(db, 'users', uid),
+        { includeMetadataChanges: true },
+        (snap) => {
+          const next = profileFromDoc(snap.exists() ? snap.data() : null);
+
+          if (snap.metadata.fromCache) {
+            if (settledFromServer) return; // already have the server's answer
+            if (next.role) {
+              // A cached grant is fine to start with - the server snapshot
+              // follows and corrects it, and the rules enforce the real role.
+              setProfile({ uid, role: next.role, name: next.name, loaded: true });
+            } else if (isOffline()) {
+              // Cached "no access" or no cached doc at all, and no server to
+              // ask: fall back to the last role this device saw confirmed.
+              applyRememberedRole();
+            }
+            // Online with a cached "no access": wait for the server rather
+            // than flash No access (or sign out) on a stale copy.
+            return;
+          }
+
+          settledFromServer = true;
+          clearTimeout(fallbackTimer);
+          writeCachedRole(uid, next.role);
+          setProfile({ uid, role: next.role, name: next.name, loaded: true });
+          if (next.deactivated) signOut(auth).catch((error) => console.error('Sign-out failed: ', error));
+        },
+        (error) => {
+          if (error?.code === 'permission-denied') {
+            setProfile({ uid, role: null, name: null, loaded: true });
+            return;
+          }
+          // A listener that errors is closed for good - resubscribe, or
+          // deactivation and role changes would stop reaching this session.
+          // Meanwhile keep the last confirmed role; the rules enforce it.
+          console.error('Access listener failed, retrying: ', error);
+          if (!settledFromServer) applyRememberedRole();
+          retryTimer = setTimeout(subscribe, 5000);
         }
-        // Offline with nothing cached - keep the last known role rather
-        // than locking the till out; the rules still enforce the real one.
-        console.error('Could not verify access: ', error);
-        setProfile({ uid, role: readCachedRole(uid), name: null, loaded: true });
-      }
-    );
-    return () => unsubscribe();
+      );
+    };
+
+    subscribe();
+    // Online but the server never answers (flaky connection): don't hold
+    // the loading screen forever - use the last confirmed role.
+    fallbackTimer = setTimeout(() => {
+      if (!settledFromServer) setProfile((prev) => (prev.uid === uid && prev.loaded ? prev : { uid, role: readCachedRole(uid), name: null, loaded: true }));
+    }, 8000);
+
+    return () => {
+      unsubscribe();
+      clearTimeout(retryTimer);
+      clearTimeout(fallbackTimer);
+    };
   }, [uid]);
 
   const current = uid && profile.uid === uid ? profile : null;
