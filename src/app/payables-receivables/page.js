@@ -158,7 +158,7 @@ export default function PayablesReceivablesPage() {
   }, []);
 
   // Single source of truth for both the summary tiles and the list rows -
-  // Unified reuses these same arrays/sums rather than recomputing them, so
+  // Overview reuses these same arrays/sums rather than recomputing them, so
   // there's no way for the strip and the lists below it to disagree.
   const receivables = customers
     .filter((customer) => (customer.balance || 0) > 0)
@@ -216,8 +216,8 @@ export default function PayablesReceivablesPage() {
         emptyMessage: "No outstanding dues - all suppliers are settled up.",
         onRowClick: openSupplierLookup,
         getSubtext: (supplier) => supplier.phone,
-        entriesTitle: "Purchases on account",
-        entriesEmpty: "No payables recorded yet.",
+        entriesTitle: "Wholesale purchases",
+        entriesEmpty: "No wholesale purchases recorded yet.",
       }
     : {
         direction: "out",
@@ -233,8 +233,8 @@ export default function PayablesReceivablesPage() {
         emptyMessage: "No outstanding balances - everyone's settled up.",
         onRowClick: openCustomerLookup,
         getSubtext: (customer) => customer.phoneNumber,
-        entriesTitle: "Sales on account",
-        entriesEmpty: "No receivables recorded yet.",
+        entriesTitle: "Wholesale sales",
+        entriesEmpty: "No wholesale sales recorded yet.",
       };
 
   const subtitle = isOverview

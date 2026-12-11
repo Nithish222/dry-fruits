@@ -81,7 +81,7 @@ function resolvedMonthKeys(period, customStart, customEnd) {
 // Builds a Group -> children[] tree from the flat accounts collection
 // (parentGroupId pointers), then flattens it depth-first into rows with an
 // explicit `depth` for indentation - same "fetch the whole collection,
-// shape it in JS" approach tally/page.js already uses for customers/
+// shape it in JS" approach payables-receivables/page.js already uses for customers/
 // suppliers.
 function buildAccountTree(accounts) {
   const byParent = new Map();

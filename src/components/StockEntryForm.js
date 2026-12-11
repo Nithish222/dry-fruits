@@ -50,9 +50,8 @@ function emptyForm() {
 // upsert exactly, just inlined here instead of behind a search-first modal.
 // `fixedDirection` ("in" | "out") locks the form to one side - used by the
 // Payables tab (buying wholesale, "in") and the Receivables tab (selling
-// wholesale, "out"), which hides the direction toggle. `onSaved` runs
-// after a successful save.
-export default function StockEntryForm({ customers, suppliers, fixedDirection, onSaved }) {
+// wholesale, "out"), which hides the direction toggle.
+export default function StockEntryForm({ customers, suppliers, fixedDirection }) {
   const { user } = useAuth();
   const [chosenDirection, setDirection] = useState("in");
   const direction = fixedDirection || chosenDirection;
@@ -248,7 +247,6 @@ export default function StockEntryForm({ customers, suppliers, fixedDirection, o
         }.`
       );
       resetForm();
-      onSaved?.();
     } catch (err) {
       console.error("Failed to save stock entry: ", err);
       setError(err.message || "Failed to save - try again.");
