@@ -7,6 +7,7 @@ import CustomerLookupModal from "@/components/CustomerLookupModal";
 import SupplierLookupModal from "@/components/SupplierLookupModal";
 import StockEntryForm from "@/components/StockEntryForm";
 import StockEntriesList from "@/components/StockEntriesList";
+import PayablesOverviewCharts from "@/components/PayablesOverviewCharts";
 import PageHeader from "@/components/ui/PageHeader";
 import Card from "@/components/ui/Card";
 import Skeleton from "@/components/ui/Skeleton";
@@ -42,7 +43,10 @@ function StatTile({ label, value, loading, valueClassName = "text-ink-900 dark:t
 // The Card+Table list block, shared by the standalone Receivables/Payables
 // tabs and (twice, side by side) by the Unified tab - one implementation
 // instead of the same table duplicated per tab.
+// Each row carries a thin share-of-total bar under the name, so the few
+// parties holding most of the balance stand out without reading every figure.
 function LedgerList({ title, columnLabel, rows, loading, emptyMessage, onRowClick, getSubtext }) {
+  const total = rows.reduce((sum, row) => sum + (row.balance || 0), 0);
   return (
     <Card padding="p-0" className="overflow-hidden flex-shrink-0">
       <div className="px-6 py-4 border-b border-warmgray-100 dark:border-warmgray-700 flex items-center gap-2">
@@ -74,6 +78,14 @@ function LedgerList({ title, columnLabel, rows, loading, emptyMessage, onRowClic
                 <Td>
                   <p className="font-medium text-ink-900 dark:text-ink-50">{row.name}</p>
                   {getSubtext(row) && <p className="text-xs text-warmgray-400">{getSubtext(row)}</p>}
+                  {total > 0 && (
+                    <div className="mt-1.5 flex items-center gap-2" aria-label={`${(((row.balance || 0) / total) * 100).toFixed(0)}% of total`}>
+                      <div className="h-1 flex-1 max-w-40 rounded-full bg-warmgray-100 dark:bg-warmgray-800 overflow-hidden">
+                        <div className="h-full rounded-full bg-clay-400 dark:bg-clay-500" style={{ width: `${((row.balance || 0) / total) * 100}%` }} />
+                      </div>
+                      <span className="text-[10px] font-semibold text-warmgray-400 tabular-nums">{(((row.balance || 0) / total) * 100).toFixed(0)}%</span>
+                    </div>
+                  )}
                 </Td>
                 <Td align="right" className="font-bold text-rust-600 dark:text-rust-400">
                   ₹{formatINR(row.balance)}
@@ -184,10 +196,10 @@ export default function PayablesReceivablesPage() {
     setShowCustomerLookup(true);
   };
 
+  // Suppliers are created from "+ Add Payable" (typing a new name there
+  // creates one), so this only ever opens an existing supplier's ledger.
   const openSupplierLookup = (supplier) => {
-    setLookupSupplier(
-      supplier ? { id: supplier.id, name: supplier.name, phone: supplier.phone, notes: supplier.notes, balance: supplier.balance } : null
-    );
+    setLookupSupplier({ id: supplier.id, name: supplier.name, phone: supplier.phone, notes: supplier.notes, balance: supplier.balance });
     setShowSupplierLookup(true);
   };
 
@@ -260,14 +272,6 @@ export default function PayablesReceivablesPage() {
                 {showAddForm ? "Close" : side.addLabel}
               </button>
             )}
-            {(isOverview || isPayables) && (
-              <button
-                onClick={() => openSupplierLookup(null)}
-                className="text-xs font-bold px-3 py-2 rounded-lg text-clay-700 dark:text-clay-400 bg-clay-50 dark:bg-clay-950/40 border border-clay-200 dark:border-clay-800 hover:bg-clay-100 dark:hover:bg-clay-900 transition-colors whitespace-nowrap"
-              >
-                + Add Supplier
-              </button>
-            )}
           </div>
         }
       />
@@ -284,6 +288,14 @@ export default function PayablesReceivablesPage() {
               valueClassName={netPosition >= 0 ? "text-sage-600 dark:text-sage-400" : "text-rust-600 dark:text-rust-400"}
             />
           </div>
+
+          <PayablesOverviewCharts
+            stockEntries={stockEntries}
+            loadingStockEntries={loadingStockEntries}
+            totalReceivable={totalReceivable}
+            totalPayable={totalPayable}
+            loadingBalances={loadingCustomers || loadingSuppliers}
+          />
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
             <LedgerList

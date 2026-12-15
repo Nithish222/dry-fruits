@@ -6,6 +6,7 @@ import { db } from "@/lib/firebase";
 import { formatINR, roundKg, computeProfit, LOW_STOCK_THRESHOLD_KG } from "@/lib/format";
 import { getPendingTransactions } from "@/lib/offlineQueue";
 import { resolveRangeBounds, buildDateBuckets, getDayStart } from "@/lib/dateRanges";
+import { getNiceTicks, CATEGORICAL_PALETTE } from "@/lib/chartScale";
 import { useTheme } from "@/components/ThemeProvider";
 import EditProductModal from "@/components/EditProductModal";
 import PageHeader from "@/components/ui/PageHeader";
@@ -53,17 +54,7 @@ const FADE_TEXT_STYLE_CENTER = {
   WebkitMaskImage: "linear-gradient(to right, transparent 0%, black 15%, black 85%, transparent 100%)",
 };
 
-// Validated categorical palette (dataviz skill reference instance) - fixed
-// hue order, only ever assigned slots 1..N in sequence so adjacent slices
-// clear the CVD-separation gate. "Other" isn't an identity, so it takes a
-// muted gray outside the ramp instead of a 6th hue slot.
-const PIE_PALETTE = [
-  { light: "#2a78d6", dark: "#3987e5" }, // blue
-  { light: "#eb6834", dark: "#d95926" }, // orange
-  { light: "#1baf7a", dark: "#199e70" }, // aqua
-  { light: "#eda100", dark: "#c98500" }, // yellow
-  { light: "#e87ba4", dark: "#d55181" }, // magenta
-];
+const PIE_PALETTE = CATEGORICAL_PALETTE;
 const PIE_OTHER_COLOR = { light: "#c3c2b7", dark: "#52514e" };
 
 // Local calendar day, matching how Transactions computes "today" (local
@@ -74,24 +65,6 @@ function getDayBounds(daysAgo) {
   start.setDate(start.getDate() - daysAgo);
   const startSeconds = start.getTime() / 1000;
   return { date: start, startSeconds, endSeconds: startSeconds + 86400 };
-}
-
-// Rounds a chart's own max value up to a "clean" axis ceiling (1/2/5 x
-// 10^n) and returns the evenly-spaced ticks from 0 to that ceiling - the
-// standard "nice numbers" approach so a Y-axis reads e.g. 0/2,000/4,000/
-// 6,000/8,000 instead of raw fractions of an ugly max like 6,972.50. Runs
-// fresh against each chart's own data, so the axis genuinely differs week
-// to week rather than assuming a fixed domain.
-function getNiceTicks(maxValue, targetCount = 4) {
-  if (maxValue <= 0) return { ticks: [0], niceMax: 1 };
-  const rawStep = maxValue / targetCount;
-  const magnitude = 10 ** Math.floor(Math.log10(rawStep));
-  const residual = rawStep / magnitude;
-  const niceStep = residual > 5 ? 10 * magnitude : residual > 2 ? 5 * magnitude : residual > 1 ? 2 * magnitude : magnitude;
-  const niceMax = Math.ceil(maxValue / niceStep) * niceStep;
-  const ticks = [];
-  for (let t = 0; t <= niceMax + niceStep * 0.001; t += niceStep) ticks.push(Math.round(t * 100) / 100);
-  return { ticks, niceMax };
 }
 
 // Top sellers by revenue within [startSeconds, endSeconds) (pass Infinity
