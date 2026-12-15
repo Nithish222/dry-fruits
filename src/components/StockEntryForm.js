@@ -49,8 +49,8 @@ function emptyForm() {
 // mirrors SupplierLookupModal's "+ New Supplier" / checkout's customer
 // upsert exactly, just inlined here instead of behind a search-first modal.
 // `fixedDirection` ("in" | "out") locks the form to one side - used by the
-// Payables tab (buying wholesale, "in") and the Receivables tab (selling
-// wholesale, "out"), which hides the direction toggle.
+// Payables tab (buying, "in") and the Receivables tab (selling, "out"),
+// which hides the direction toggle.
 export default function StockEntryForm({ customers, suppliers, fixedDirection }) {
   const { user } = useAuth();
   const [chosenDirection, setDirection] = useState("in");
