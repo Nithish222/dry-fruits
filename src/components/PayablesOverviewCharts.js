@@ -155,14 +155,14 @@ function PositionBar({ totalReceivable, totalPayable, colors, loading }) {
   const net = totalReceivable - totalPayable;
 
   return (
-    <ChartCard icon={Scale} title="Credit Position" subtitle="What customers owe the shop vs what the shop owes suppliers">
+    <ChartCard icon={Scale} title="Credit Position" subtitle="What customers owe you vs what you owe suppliers">
       {loading ? (
         <Skeleton className="h-10 w-full" />
       ) : total === 0 ? (
         <p className="text-xs font-semibold text-warmgray-400 py-2">Nothing outstanding on either side.</p>
       ) : (
         <div className="space-y-3">
-          <div className="flex h-4 w-full gap-0.5 rounded-[4px] overflow-hidden" role="img" aria-label={`Receivable ₹${formatINR(totalReceivable)}, payable ₹${formatINR(totalPayable)}`}>
+          <div className="flex h-4 w-full gap-0.5 rounded-[4px] overflow-hidden" role="img" aria-label={`Owed to you ₹${formatINR(totalReceivable)}, you owe ₹${formatINR(totalPayable)}`}>
             {totalReceivable > 0 && <div style={{ width: `${receivablePct}%`, backgroundColor: colors.receivable }} />}
             {totalPayable > 0 && <div style={{ width: `${100 - receivablePct}%`, backgroundColor: colors.payable }} />}
           </div>
@@ -170,12 +170,12 @@ function PositionBar({ totalReceivable, totalPayable, colors, loading }) {
             <div>
               <p className="flex items-center gap-1.5 font-semibold text-warmgray-600 dark:text-warmgray-300">
                 <span className="w-2.5 h-2.5 rounded-sm" style={{ backgroundColor: colors.receivable }} />
-                Receivable · {receivablePct.toFixed(0)}%
+                Owed to you · {receivablePct.toFixed(0)}%
               </p>
               <p className="font-bold text-ink-900 dark:text-ink-50 tabular-nums mt-0.5">₹{formatINR(totalReceivable)}</p>
             </div>
             <div className="col-span-2 sm:col-span-1 order-last sm:order-none sm:text-center">
-              <p className="font-semibold text-warmgray-600 dark:text-warmgray-300">{net >= 0 ? "Net owed to shop" : "Net shop owes"}</p>
+              <p className="font-semibold text-warmgray-600 dark:text-warmgray-300">{net >= 0 ? "Net owed to you" : "Net you owe"}</p>
               <p className={`font-bold tabular-nums mt-0.5 ${net >= 0 ? "text-sage-600 dark:text-sage-400" : "text-rust-600 dark:text-rust-400"}`}>
                 ₹{formatINR(Math.abs(net))}
               </p>
@@ -183,7 +183,7 @@ function PositionBar({ totalReceivable, totalPayable, colors, loading }) {
             <div className="text-right">
               <p className="flex items-center justify-end gap-1.5 font-semibold text-warmgray-600 dark:text-warmgray-300">
                 <span className="w-2.5 h-2.5 rounded-sm" style={{ backgroundColor: colors.payable }} />
-                Payable · {(100 - receivablePct).toFixed(0)}%
+                You owe · {(100 - receivablePct).toFixed(0)}%
               </p>
               <p className="font-bold text-ink-900 dark:text-ink-50 tabular-nums mt-0.5">₹{formatINR(totalPayable)}</p>
             </div>

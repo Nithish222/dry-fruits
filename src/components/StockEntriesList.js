@@ -75,7 +75,7 @@ function EntryRow({ entry }) {
       </Td>
       <Td>
         <Badge variant={isIn ? "warning" : "success"} size="sm">
-          {isIn ? "Payable" : "Receivable"}
+          {isIn ? "Bought" : "Sold"}
         </Badge>
       </Td>
       <Td align="right" className="font-bold text-ink-900 dark:text-ink-50">

@@ -242,7 +242,7 @@ export default function StockEntryForm({ customers, suppliers, fixedDirection })
         createdBy,
       });
       setSuccessMessage(
-        `Saved ₹${formatINR(amount)} ${isIn ? "payable to" : "receivable from"} ${trimmedName}${
+        `Saved ₹${formatINR(amount)} ${isIn ? "bought from" : "sold to"} ${trimmedName}${
           hasItems ? ` - stock marked ${stockStatus === "done" ? stockVerb.toLowerCase() : "pending"}` : ""
         }.`
       );
@@ -482,7 +482,7 @@ export default function StockEntryForm({ customers, suppliers, fixedDirection })
       ) : (
         <div className="flex items-center justify-between px-4 py-3 rounded-xl border border-warmgray-200 dark:border-warmgray-700 bg-warmgray-50 dark:bg-warmgray-800/50">
           <span className="text-xs font-semibold text-warmgray-600 dark:text-warmgray-300">
-            {isIn ? "Amount Owed" : "Amount Receivable"} <span className="font-bold text-ink-900 dark:text-ink-50">₹{formatINR(amount)}</span>
+            {isIn ? "Purchase Total" : "Sale Total"} <span className="font-bold text-ink-900 dark:text-ink-50">₹{formatINR(amount)}</span>
           </span>
           {!isIn && totalMargin !== null && form.items.some((it) => it.costPerKg !== "" && it.sellPerKg !== "") && (
             <span className={`text-xs font-bold ${totalMargin >= 0 ? "text-sage-600 dark:text-sage-400" : "text-rust-600 dark:text-rust-400"}`}>
@@ -531,7 +531,7 @@ export default function StockEntryForm({ customers, suppliers, fixedDirection })
       {successMessage && <p className="text-xs font-semibold text-sage-600 dark:text-sage-400">{successMessage}</p>}
 
       <Button variant="primary" size="md" onClick={handleSubmit} disabled={!canSubmit} className="w-full sm:w-auto">
-        {submitting ? "Saving..." : `Save ${isIn ? "Payable" : "Receivable"}`}
+        {submitting ? "Saving..." : `Save ${isIn ? "Purchase" : "Sale"}`}
       </Button>
     </div>
   );

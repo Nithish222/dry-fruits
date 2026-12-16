@@ -18,8 +18,8 @@ import { Wallet } from "@/components/ui/icons";
 const SKELETON_ROWS = 6;
 const TAB_OPTIONS = [
   { value: "overview", label: "Overview" },
-  { value: "payables", label: "Payables" },
-  { value: "receivables", label: "Receivables" },
+  { value: "payables", label: "Bought" },
+  { value: "receivables", label: "Sold" },
 ];
 
 // One cell of the divided-grid summary strip - same shape already used by
@@ -216,9 +216,9 @@ export default function PayablesReceivablesPage() {
   const side = isPayables
     ? {
         direction: "in",
-        addLabel: "+ Add Payable",
-        formTitle: "New payable - buying from a supplier",
-        totalLabel: "Total Payable",
+        addLabel: "+ New Purchase",
+        formTitle: "New purchase - buying from a supplier",
+        totalLabel: "You Owe Suppliers",
         total: totalPayable,
         countLabel: "Suppliers Owed",
         rows: payables,
@@ -233,9 +233,9 @@ export default function PayablesReceivablesPage() {
       }
     : {
         direction: "out",
-        addLabel: "+ Add Receivable",
-        formTitle: "New receivable - selling to a customer",
-        totalLabel: "Total Receivable",
+        addLabel: "+ New Sale",
+        formTitle: "New sale - selling to a customer",
+        totalLabel: "Customers Owe You",
         total: totalReceivable,
         countLabel: "Customers Owing",
         rows: receivables,
@@ -250,15 +250,15 @@ export default function PayablesReceivablesPage() {
       };
 
   const subtitle = isOverview
-    ? "What the shop owes and is owed, at a glance"
+    ? "What you owe and what you're owed, at a glance"
     : isPayables
-    ? "What the shop owes suppliers"
-    : "What customers owe the shop";
+    ? "Stock bought from suppliers, and what you still owe them"
+    : "Stock sold to customers, and what they still owe you";
 
   return (
     <main className="p-6 md:p-8 h-full flex flex-col w-full bg-cream-50 dark:bg-cream-950 min-h-screen transition-colors duration-300">
       <PageHeader
-        title="Payables & Receivables"
+        title="Bought & Sold"
         subtitle={subtitle}
         className="flex-shrink-0"
         actions={
@@ -282,8 +282,8 @@ export default function PayablesReceivablesPage() {
       {isOverview ? (
         <>
           <div className="mb-6 flex-shrink-0 grid grid-cols-1 sm:grid-cols-3 gap-px rounded-xl bg-warmgray-200 dark:bg-warmgray-700 overflow-hidden">
-            <StatTile label="Total Receivable" value={`₹${formatINR(totalReceivable)}`} loading={loadingCustomers} valueClassName="text-rust-600 dark:text-rust-400" />
-            <StatTile label="Total Payable" value={`₹${formatINR(totalPayable)}`} loading={loadingSuppliers} valueClassName="text-rust-600 dark:text-rust-400" />
+            <StatTile label="Customers Owe You" value={`₹${formatINR(totalReceivable)}`} loading={loadingCustomers} valueClassName="text-rust-600 dark:text-rust-400" />
+            <StatTile label="You Owe Suppliers" value={`₹${formatINR(totalPayable)}`} loading={loadingSuppliers} valueClassName="text-rust-600 dark:text-rust-400" />
             <StatTile
               label="Net Position"
               value={`${netPosition < 0 ? "−" : ""}₹${formatINR(Math.abs(netPosition))}`}
@@ -302,7 +302,7 @@ export default function PayablesReceivablesPage() {
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
             <LedgerList
-              title="Payables"
+              title="Suppliers You Owe"
               columnLabel="Supplier"
               rows={payables}
               loading={loadingSuppliers}
@@ -311,7 +311,7 @@ export default function PayablesReceivablesPage() {
               getSubtext={(supplier) => supplier.phone}
             />
             <LedgerList
-              title="Receivables"
+              title="Customers Who Owe You"
               columnLabel="Customer"
               rows={receivables}
               loading={loadingCustomers}
