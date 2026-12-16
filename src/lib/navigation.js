@@ -11,7 +11,7 @@ export const NAV_ITEMS = [
   { name: "Transactions", path: "/transactions", icon: Receipt },
   { name: "Purchases", path: "/purchases/receive", icon: PackageCheck },
   { name: "Purchase History", path: "/purchases", icon: History },
-  { name: "Payables & Receivables", path: "/payables-receivables", icon: Wallet },
+  { name: "Bought & Sold", path: "/payables-receivables", icon: Wallet },
   { name: "Accounting", path: "/accounts", icon: BookOpen },
   { name: "Staff", path: "/staff", icon: Users },
   { name: "Sidebar Setup", path: "/sidebar-setup", icon: SlidersHorizontal },
