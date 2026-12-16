@@ -12,7 +12,7 @@ import { Clock, BarChart3, Scale, Truck } from "@/components/ui/icons";
 // no extra Firestore fields or reads.
 //
 // One fixed color per side everywhere on this page, so a reader learns it
-// once: Receivables / wholesale sales = slot 1 (blue), Payables / wholesale
+// once: Receivables / sales = slot 1 (blue), Payables /
 // purchases = slot 2 (orange). That pair passes the dataviz validator's CVD
 // and contrast checks on both the light and dark card surfaces. Colors are
 // never the only cue - every chart has a legend and the tooltips name the
@@ -155,7 +155,7 @@ function PositionBar({ totalReceivable, totalPayable, colors, loading }) {
   const net = totalReceivable - totalPayable;
 
   return (
-    <ChartCard icon={Scale} title="Credit Position" subtitle="What buyers owe the shop vs what the shop owes suppliers">
+    <ChartCard icon={Scale} title="Credit Position" subtitle="What customers owe the shop vs what the shop owes suppliers">
       {loading ? (
         <Skeleton className="h-10 w-full" />
       ) : total === 0 ? (
@@ -194,12 +194,12 @@ function PositionBar({ totalReceivable, totalPayable, colors, loading }) {
   );
 }
 
-// Open work on wholesale entries: money not yet settled and goods not yet
+// Open work on payable/receivable entries: money not yet settled and goods not yet
 // moved, per side. Counts + amounts, no chart needed - these are headlines.
 function PendingTiles({ pending, loading }) {
   const tiles = [
     { label: "To pay suppliers", sub: "unpaid purchases", ...pending.payIn, icon: Clock },
-    { label: "To collect from buyers", sub: "unpaid sales", ...pending.payOut, icon: Clock },
+    { label: "To collect from customers", sub: "unpaid sales", ...pending.payOut, icon: Clock },
     { label: "Stock to receive", sub: "ordered, not arrived", ...pending.stockIn, icon: Truck },
     { label: "Stock to deliver", sub: "sold, not handed over", ...pending.stockOut, icon: Truck },
   ];
@@ -295,7 +295,7 @@ export default function PayablesOverviewCharts({ stockEntries, loadingStockEntri
       <PositionBar totalReceivable={totalReceivable} totalPayable={totalPayable} colors={colors} loading={loadingBalances} />
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        <ChartCard icon={BarChart3} title="Wholesale Flow" subtitle={`Purchases vs sales entered, last ${MONTHS_SHOWN} months`}>
+        <ChartCard icon={BarChart3} title="Purchases vs Sales" subtitle={`Entered here, last ${MONTHS_SHOWN} months`}>
           {loadingStockEntries ? (
             <Skeleton className="h-48 w-full" />
           ) : (
@@ -304,12 +304,12 @@ export default function PayablesOverviewCharts({ stockEntries, loadingStockEntri
               colors={colors}
               receivableLabel="Sales"
               payableLabel="Purchases"
-              emptyMessage="No wholesale entries in the last 6 months."
+              emptyMessage="No purchases or sales entered in the last 6 months."
             />
           )}
         </ChartCard>
 
-        <ChartCard icon={Clock} title="Unpaid Entry Ageing" subtitle="How long unpaid wholesale entries have been open">
+        <ChartCard icon={Clock} title="Unpaid Entry Ageing" subtitle="How long unpaid entries have been open">
           {loadingStockEntries ? (
             <Skeleton className="h-48 w-full" />
           ) : (
@@ -318,7 +318,7 @@ export default function PayablesOverviewCharts({ stockEntries, loadingStockEntri
               colors={colors}
               receivableLabel="To collect"
               payableLabel="To pay"
-              emptyMessage="No unpaid wholesale entries - nothing is ageing."
+              emptyMessage="No unpaid entries - nothing is ageing."
             />
           )}
         </ChartCard>

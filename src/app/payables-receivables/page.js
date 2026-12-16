@@ -100,8 +100,8 @@ function LedgerList({ title, columnLabel, rows, loading, emptyMessage, onRowClic
 }
 
 // Payables & Receivables (formerly the Tally page, /tally redirects here).
-// Payables = the shop buying wholesale on account (suppliers it owes);
-// Receivables = the shop selling wholesale on account (buyers who owe it).
+// Payables = the shop buying on account (suppliers it owes);
+// Receivables = the shop selling on account (customers who owe it).
 // Each side has its own "+ Add" form (party, invoice, products, payment and
 // stock status - the Stock Entry form locked to that direction), its
 // running balances, and its entries; Overview shows both and the net.
@@ -211,8 +211,8 @@ export default function PayablesReceivablesPage() {
     setShowAddForm(false);
   };
 
-  // Payables = the shop buying wholesale (stock in, we owe the supplier);
-  // Receivables = the shop selling wholesale (stock out, the buyer owes us).
+  // Payables = the shop buying on credit (stock in, we owe the supplier);
+  // Receivables = the shop selling on credit (stock out, the customer owes us).
   const side = isPayables
     ? {
         direction: "in",
@@ -228,13 +228,13 @@ export default function PayablesReceivablesPage() {
         emptyMessage: "No outstanding dues - all suppliers are settled up.",
         onRowClick: openSupplierLookup,
         getSubtext: (supplier) => supplier.phone,
-        entriesTitle: "Wholesale purchases",
-        entriesEmpty: "No wholesale purchases recorded yet.",
+        entriesTitle: "Purchases",
+        entriesEmpty: "No purchases recorded yet.",
       }
     : {
         direction: "out",
         addLabel: "+ Add Receivable",
-        formTitle: "New receivable - selling to a buyer",
+        formTitle: "New receivable - selling to a customer",
         totalLabel: "Total Receivable",
         total: totalReceivable,
         countLabel: "Customers Owing",
@@ -245,15 +245,15 @@ export default function PayablesReceivablesPage() {
         emptyMessage: "No outstanding balances - everyone's settled up.",
         onRowClick: openCustomerLookup,
         getSubtext: (customer) => customer.phoneNumber,
-        entriesTitle: "Wholesale sales",
-        entriesEmpty: "No wholesale sales recorded yet.",
+        entriesTitle: "Sales",
+        entriesEmpty: "No sales recorded yet.",
       };
 
   const subtitle = isOverview
     ? "What the shop owes and is owed, at a glance"
     : isPayables
-    ? "Buying wholesale - what the shop owes suppliers"
-    : "Selling wholesale - what buyers owe the shop";
+    ? "What the shop owes suppliers"
+    : "What customers owe the shop";
 
   return (
     <main className="p-6 md:p-8 h-full flex flex-col w-full bg-cream-50 dark:bg-cream-950 min-h-screen transition-colors duration-300">
