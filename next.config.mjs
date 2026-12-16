@@ -1,8 +1,12 @@
 /** @type {import('next').NextConfig} */
 const nextConfig = {
-  // The Tally page became Payables & Receivables - keep old bookmarks working.
+  // Tally became Payables & Receivables, which became Bought & Sold - keep
+  // old bookmarks working.
   redirects() {
-    return [{ source: "/tally", destination: "/payables-receivables", permanent: false }];
+    return [
+      { source: "/tally", destination: "/bought-sold", permanent: false },
+      { source: "/payables-receivables", destination: "/bought-sold", permanent: false },
+    ];
   },
 };
 
