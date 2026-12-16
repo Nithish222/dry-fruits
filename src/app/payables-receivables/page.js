@@ -262,8 +262,10 @@ export default function PayablesReceivablesPage() {
         subtitle={subtitle}
         className="flex-shrink-0"
         actions={
-          <div className="flex items-center gap-3 flex-wrap">
-            <ToggleGroup options={TAB_OPTIONS} value={activeTab} onChange={switchTab} />
+          // The add button sits LEFT of the tabs so the tabs stay pinned to
+          // the right edge - showing/hiding the button (Overview has none)
+          // or its label changing to "Close" never shifts them.
+          <div className="flex items-center justify-end gap-3 flex-wrap">
             {!isOverview && (
               <button
                 onClick={() => setShowAddForm((open) => !open)}
@@ -272,6 +274,7 @@ export default function PayablesReceivablesPage() {
                 {showAddForm ? "Close" : side.addLabel}
               </button>
             )}
+            <ToggleGroup options={TAB_OPTIONS} value={activeTab} onChange={switchTab} />
           </div>
         }
       />
