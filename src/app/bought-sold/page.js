@@ -99,7 +99,8 @@ function LedgerList({ title, columnLabel, rows, loading, emptyMessage, onRowClic
   );
 }
 
-// Payables & Receivables (formerly the Tally page, /tally redirects here).
+// Bought & Sold (formerly Payables & Receivables, and before that Tally;
+// /payables-receivables and /tally both redirect here).
 // Payables = the shop buying on account (suppliers it owes);
 // Receivables = the shop selling on account (customers who owe it).
 // Each side has its own "+ Add" form (party, invoice, products, payment and

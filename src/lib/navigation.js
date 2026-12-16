@@ -11,7 +11,7 @@ export const NAV_ITEMS = [
   { name: "Transactions", path: "/transactions", icon: Receipt },
   { name: "Purchases", path: "/purchases/receive", icon: PackageCheck },
   { name: "Purchase History", path: "/purchases", icon: History },
-  { name: "Bought & Sold", path: "/payables-receivables", icon: Wallet },
+  { name: "Bought & Sold", path: "/bought-sold", icon: Wallet },
   { name: "Accounting", path: "/accounts", icon: BookOpen },
   { name: "Staff", path: "/staff", icon: Users },
   { name: "Sidebar Setup", path: "/sidebar-setup", icon: SlidersHorizontal },
@@ -25,13 +25,19 @@ export const NAV_SETTINGS_DOC = ["settings", "navigation"];
 
 const KNOWN_PATHS = new Set(NAV_ITEMS.map((item) => item.path));
 
+// Pages that moved to a new path. A saved order/disabled list written
+// before the move still names the old path, so it's read as the new one
+// and the page keeps its place (and its on/off state) in the sidebar.
+const RENAMED_PATHS = { "/payables-receivables": "/bought-sold" };
+const currentPath = (path) => RENAMED_PATHS[path] || path;
+
 // Turns the stored { order, disabled } into the full item list, ordered,
 // each with an `enabled` flag. Pages the doc doesn't mention (one added
 // after the owner last saved) go at the end, enabled; unknown paths (a
 // page since removed) are dropped.
 export function resolveNavItems(config) {
-  const order = Array.isArray(config?.order) ? config.order.filter((p) => KNOWN_PATHS.has(p)) : [];
-  const disabled = new Set(Array.isArray(config?.disabled) ? config.disabled : []);
+  const order = Array.isArray(config?.order) ? config.order.map(currentPath).filter((p) => KNOWN_PATHS.has(p)) : [];
+  const disabled = new Set(Array.isArray(config?.disabled) ? config.disabled.map(currentPath) : []);
   const seen = new Set();
   const ordered = [];
   for (const path of order) {
